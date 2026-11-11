@@ -1,0 +1,65 @@
+---
+config:
+  flowchart:
+    curve: linear
+---
+graph TD;
+	__start__([<p>__start__</p>]):::first
+	create_ticket(create_ticket)
+	assess_ticket(assess_ticket)
+	out_of_scope_response(out_of_scope_response)
+	rewrite_query(rewrite_query)
+	score_relevance(score_relevance)
+	generate_email(generate_email)
+	send_email(send_email)
+	prepare_review(prepare_review)
+	finish_review(finish_review)
+	prepare_regeneration(prepare_regeneration)
+	manual_handoff(manual_handoff)
+	finalize(finalize)
+	human_review_checkpoint(human_review_checkpoint)
+	admin_compose(admin_compose)
+	draft_from_instruction(draft_from_instruction)
+	admin_review_draft(admin_review_draft)
+	prepare_admin_revision(prepare_admin_revision)
+	prepare_scope_review(prepare_scope_review)
+	scope_review_checkpoint(scope_review_checkpoint)
+	apply_scope_review(apply_scope_review)
+	__end__([<p>__end__</p>]):::last
+	__start__ --> create_ticket;
+	admin_compose -.-> draft_from_instruction;
+	admin_compose -.-> finalize;
+	admin_compose -.-> send_email;
+	admin_review_draft -.-> prepare_admin_revision;
+	admin_review_draft -.-> send_email;
+	apply_scope_review -.-> out_of_scope_response;
+	apply_scope_review -.-> score_relevance;
+	assess_ticket -. &nbsp;out_of_scope&nbsp; .-> out_of_scope_response;
+	assess_ticket -. &nbsp;scope_review_checkpoint&nbsp; .-> prepare_scope_review;
+	assess_ticket -.-> score_relevance;
+	create_ticket --> assess_ticket;
+	draft_from_instruction --> admin_review_draft;
+	finish_review -.-> manual_handoff;
+	finish_review -.-> prepare_regeneration;
+	finish_review -.-> send_email;
+	generate_email -. &nbsp;human_review_checkpoint&nbsp; .-> prepare_review;
+	generate_email -.-> send_email;
+	human_review_checkpoint --> finish_review;
+	manual_handoff --> admin_compose;
+	out_of_scope_response --> finalize;
+	prepare_admin_revision --> draft_from_instruction;
+	prepare_regeneration --> generate_email;
+	prepare_review --> human_review_checkpoint;
+	prepare_scope_review --> scope_review_checkpoint;
+	rewrite_query -.-> prepare_review;
+	rewrite_query -.-> score_relevance;
+	scope_review_checkpoint --> apply_scope_review;
+	score_relevance -.-> generate_email;
+	score_relevance -. &nbsp;human_review_checkpoint&nbsp; .-> prepare_review;
+	score_relevance -.-> rewrite_query;
+	send_email --> finalize;
+	finalize --> __end__;
+	classDef default fill:#f2f0ff,line-height:1.2
+	classDef first fill-opacity:0
+	classDef last fill:#bfb6fc
+

@@ -1,0 +1,161 @@
+"""Ticket workflow operations independent of HTTP requests."""
+
+import uuid
+from typing import Any
+
+from langchain_core.runnables import RunnableConfig
+from langgraph.types import Command
+
+from config.async_db import async_ticket_lock
+from config.settings import settings
+from graph.contracts.runtime import TicketWorkflow
+from graph.nodes.handling import validate_email_body
+from repositories.async_graph import AsyncTicketRepository
+from schemas.tickets import ResumeRequest
+from services.errors import ApplicationError, ErrorKind
+
+
+def config(ticket_id: str) -> RunnableConfig:
+    return {"configurable": {"thread_id": ticket_id}}
+
+
+async def pending(graph: TicketWorkflow, ticket_id: str) -> dict[str, Any]:
+    snapshot = await graph.aget_state(config(ticket_id))
+
+    if not snapshot.values:
+        raise ApplicationError(ErrorKind.NOT_FOUND, "Ticket not found")
+
+    for task in snapshot.tasks:
+        for item in task.interrupts:
+            return {
+                "interrupt_id": item.id,
+                "kind": item.value["kind"],
+                "payload": item.value,
+                "thread_id": ticket_id,
+                "status": "pending_review",
+            }
+
+    raise ApplicationError(ErrorKind.CONFLICT, "Ticket has no pending interrupt")
+
+
+async def response(
+    graph: TicketWorkflow, ticket_id: str, result: dict[str, Any]
+) -> dict[str, Any]:
+    if result.get("__interrupt__"):
+        value = await pending(graph, ticket_id)
+
+        return {**value, **value["payload"]}
+
+    return {
+        **{k: v for k, v in result.items() if not k.startswith("__")},
+        "thread_id": ticket_id,
+    }
+
+
+async def create_ticket(
+    graph: TicketWorkflow, content: str, email: str
+) -> dict[str, Any]:
+    ticket_id = str(uuid.uuid4())
+
+    async with async_ticket_lock(ticket_id):
+        result = await graph.ainvoke(
+            {
+                "content": content,
+                "email": email,
+                "ticket_id": ticket_id,
+            },
+            config(ticket_id),
+        )
+
+    return await response(graph, ticket_id, result)
+
+
+async def resume(
+    graph: TicketWorkflow,
+    ticket_repository: AsyncTicketRepository,
+    ticket_id: str,
+    payload: ResumeRequest,
+    email_event_repository=None,
+) -> dict[str, Any]:
+    decision: Any
+    body: str | None
+
+    async with async_ticket_lock(ticket_id):
+        current = await pending(graph, ticket_id)
+
+        if (
+            current["kind"] != payload.kind
+            or current["interrupt_id"] != payload.interrupt_id
+        ):
+            raise ApplicationError(
+                ErrorKind.CONFLICT, "Resume kind does not match pending interrupt"
+            )
+
+        if payload.kind == "scope_review":
+            decision = payload.review
+            body = None
+        elif payload.kind == "review":
+            decision = payload.review
+
+            if decision.decision == "approve" and not current["payload"].get(
+                "ai_response"
+            ):
+                raise ApplicationError(
+                    ErrorKind.INVALID_INPUT, "Cannot approve without a draft"
+                )
+
+            body = (
+                current["payload"].get("ai_response")
+                if decision.decision == "approve"
+                else decision.edited_body
+                if decision.decision == "edit"
+                else None
+            )
+        elif payload.kind == "admin_compose":
+            decision = payload.compose
+            body = decision.body if decision.mode == "manual" else None
+
+            if decision.mode == "ai" and not settings.admin_draft_model.strip():
+                raise ApplicationError(
+                    ErrorKind.UNAVAILABLE,
+                    "Configure ADMIN_DRAFT_MODEL before using AI composition",
+                )
+        else:
+            decision = payload.review
+            body = (
+                current["payload"].get("ai_draft")
+                if decision.action == "approve"
+                else decision.body
+                if decision.action == "edit"
+                else None
+            )
+
+            if decision.action == "revise" and not settings.admin_draft_model.strip():
+                raise ApplicationError(
+                    ErrorKind.UNAVAILABLE,
+                    "Configure ADMIN_DRAFT_MODEL before revising AI drafts",
+                )
+
+        if body is not None:
+            try:
+                validate_email_body(body)
+            except ValueError as error:
+                raise ApplicationError(ErrorKind.INVALID_INPUT, str(error)) from error
+
+        try:
+            result = await graph.ainvoke(
+                Command(resume={payload.interrupt_id: decision.model_dump()}),
+                config(ticket_id),
+            )
+        except Exception:
+            if email_event_repository is not None:
+                await email_event_repository.mark_ticket_failure(ticket_id)
+
+            raise
+
+        if email_event_repository is not None:
+            await email_event_repository.sync_ticket(
+                ticket_id, await graph.aget_state(config(ticket_id))
+            )
+
+        return await response(graph, ticket_id, result)

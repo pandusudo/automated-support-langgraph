@@ -1,0 +1,254 @@
+from langchain_core.runnables import RunnableConfig
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import RetryPolicy
+from openai import (
+    APIConnectionError,
+    APITimeoutError,
+    InternalServerError,
+    RateLimitError,
+)
+
+from graph.contracts.state import TicketState
+from graph.nodes import admin
+from graph.nodes.assessment import (
+    assess_ticket,
+    create_ticket,
+    out_of_scope_response,
+    route_after_assess,
+)
+from graph.nodes.checkpoints import human_review_checkpoint
+from graph.nodes.drafting import assess_risk_gate, generate_email
+from graph.nodes.retrieval import rewrite_query, route_after_relevance, score_relevance
+
+
+def llm_retry_policy() -> RetryPolicy:
+    return RetryPolicy(
+        max_attempts=3,
+        retry_on=(
+            APIConnectionError,
+            APITimeoutError,
+            InternalServerError,
+            RateLimitError,
+        ),
+    )
+
+
+def build_graph(
+    checkpointer,
+    ticket_repository=None,
+    sender=None,
+    document_repository=None,
+    *,
+    async_mode=False,
+):
+    from graph.nodes import handling
+    from repositories.documents import DocumentRepository
+    from repositories.tickets import TicketRepository
+    from utils.delivery import smtp_send
+
+    if async_mode and (ticket_repository is None or document_repository is None):
+        raise ValueError(
+            "Async graph requires explicit async ticket and document repositories"
+        )
+
+    ticket_repository = (
+        ticket_repository if ticket_repository is not None else TicketRepository()
+    )
+    sender = sender if sender is not None else smtp_send
+
+    def create_and_store(state, config: RunnableConfig):
+        ticket_id = config["configurable"]["thread_id"]
+
+        if state.get("ticket_id", ticket_id) != ticket_id:
+            raise ValueError("ticket_id must match thread_id")
+
+        update = create_ticket({**state, "ticket_id": ticket_id})
+        ticket_repository.create(update["ticket"])
+
+        return update
+
+    document_repository = (
+        document_repository if document_repository is not None else DocumentRepository()
+    )
+
+    def retrieve(state):
+        return score_relevance(state, document_repository)
+
+    if async_mode:
+        from graph.nodes.admin import adraft_from_instruction
+        from graph.nodes.assessment import aassess_ticket
+        from graph.nodes.drafting import agenerate_email
+        from graph.nodes.retrieval import arewrite_query, ascore_relevance
+
+        async def aretrieve(state, config: RunnableConfig):
+            return await ascore_relevance(state, document_repository, config=config)
+
+    async def acreate_and_store(state, config: RunnableConfig):
+        ticket_id = config["configurable"]["thread_id"]
+
+        if state.get("ticket_id", ticket_id) != ticket_id:
+            raise ValueError("ticket_id must match thread_id")
+
+        update = create_ticket({**state, "ticket_id": ticket_id})
+        await ticket_repository.create(update["ticket"])
+
+        return update
+
+    async def asend(state):
+        return await handling.asend_email(state, ticket_repository, sender)
+
+    async def ahandoff(state):
+        return await handling.amanual_handoff(state, ticket_repository)
+
+    async def afinalize(state):
+        return await handling.afinalize(state, ticket_repository)
+
+    builder = StateGraph(TicketState)
+
+    # Nodes
+    builder.add_node(
+        "create_ticket", acreate_and_store if async_mode else create_and_store
+    )
+    builder.add_node(
+        "assess_ticket",
+        aassess_ticket if async_mode else assess_ticket,
+        retry_policy=llm_retry_policy(),
+    )
+    builder.add_node("out_of_scope_response", out_of_scope_response)
+    builder.add_node(
+        "rewrite_query",
+        arewrite_query if async_mode else rewrite_query,
+        retry_policy=llm_retry_policy(),
+    )
+    builder.add_node(
+        "score_relevance",
+        aretrieve if async_mode else retrieve,
+        retry_policy=llm_retry_policy(),
+    )
+    builder.add_node(
+        "generate_email",
+        agenerate_email if async_mode else generate_email,
+        retry_policy=llm_retry_policy(),
+    )
+    builder.add_node(
+        "send_email",
+        asend
+        if async_mode
+        else lambda state: handling.send_email(state, ticket_repository, sender),
+    )
+    builder.add_node("prepare_review", handling.prepare_review)
+    builder.add_node("finish_review", handling.finish_review)
+    builder.add_node("prepare_regeneration", handling.prepare_regeneration)
+    builder.add_node(
+        "manual_handoff",
+        ahandoff
+        if async_mode
+        else lambda state: handling.manual_handoff(state, ticket_repository),
+    )
+    builder.add_node(
+        "finalize",
+        afinalize
+        if async_mode
+        else lambda state: handling.finalize(state, ticket_repository),
+    )
+    builder.add_node("human_review_checkpoint", human_review_checkpoint)
+
+    builder.add_node("admin_compose", admin.admin_compose)
+    builder.add_node(
+        "draft_from_instruction",
+        adraft_from_instruction if async_mode else admin.draft_from_instruction,
+        retry_policy=llm_retry_policy(),
+    )
+    builder.add_node("admin_review_draft", admin.admin_review_draft)
+    builder.add_node("prepare_admin_revision", admin.prepare_admin_revision)
+
+    from graph.nodes import scope
+
+    builder.add_node("prepare_scope_review", scope.prepare_scope_review)
+    builder.add_node("scope_review_checkpoint", scope.scope_review_checkpoint)
+    builder.add_node("apply_scope_review", scope.apply_scope_review)
+    builder.add_edge("prepare_scope_review", "scope_review_checkpoint")
+    builder.add_edge("scope_review_checkpoint", "apply_scope_review")
+    builder.add_conditional_edges(
+        "apply_scope_review",
+        scope.route_after_scope_review,
+        {
+            "score_relevance": "score_relevance",
+            "out_of_scope_response": "out_of_scope_response",
+        },
+    )
+
+    # Edges
+    builder.add_edge(START, "create_ticket")
+    builder.add_edge("create_ticket", "assess_ticket")
+    builder.add_conditional_edges(
+        "assess_ticket",
+        route_after_assess,
+        {
+            "out_of_scope": "out_of_scope_response",
+            "score_relevance": "score_relevance",
+            "scope_review_checkpoint": "prepare_scope_review",
+        },
+    )
+
+    builder.add_edge("out_of_scope_response", "finalize")
+
+    builder.add_conditional_edges(
+        "rewrite_query",
+        handling.route_after_rewrite,
+        {"score_relevance": "score_relevance", "prepare_review": "prepare_review"},
+    )
+
+    builder.add_conditional_edges(
+        "score_relevance",
+        route_after_relevance,
+        {
+            "generate_email": "generate_email",
+            "rewrite_query": "rewrite_query",
+            "human_review_checkpoint": "prepare_review",
+        },
+    )
+    builder.add_conditional_edges(
+        "generate_email",
+        assess_risk_gate,
+        {
+            "send_email": "send_email",
+            "human_review_checkpoint": "prepare_review",
+        },
+    )
+    builder.add_edge("prepare_review", "human_review_checkpoint")
+    builder.add_edge("human_review_checkpoint", "finish_review")
+    builder.add_conditional_edges(
+        "finish_review",
+        handling.route_after_human,
+        {
+            "send_email": "send_email",
+            "prepare_regeneration": "prepare_regeneration",
+            "manual_handoff": "manual_handoff",
+        },
+    )
+    builder.add_edge("prepare_regeneration", "generate_email")
+    builder.add_edge("send_email", "finalize")
+    builder.add_edge("manual_handoff", "admin_compose")
+    builder.add_conditional_edges(
+        "admin_compose",
+        admin.route_after_compose,
+        {
+            "send_email": "send_email",
+            "draft_from_instruction": "draft_from_instruction",
+            "finalize": "finalize",
+        },
+    )
+    builder.add_edge("draft_from_instruction", "admin_review_draft")
+    builder.add_conditional_edges(
+        "admin_review_draft",
+        admin.route_after_admin_review,
+        {
+            "send_email": "send_email",
+            "prepare_admin_revision": "prepare_admin_revision",
+        },
+    )
+    builder.add_edge("prepare_admin_revision", "draft_from_instruction")
+    builder.add_edge("finalize", END)
+
+    return builder.compile(checkpointer=checkpointer)
