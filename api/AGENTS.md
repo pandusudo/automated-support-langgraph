@@ -67,6 +67,9 @@ changes do not require the full code test suite.
 - Use async I/O for ticket routes, model calls, graph execution, and checkpoint persistence.
 - Document upload remains synchronous. Offload blocking work when called from async code; never block the event loop with synchronous network I/O.
 - Never share a database session or connection between concurrent tasks.
+- With SQLModel Session, use `session.exec()` and SQLModel `select` for model or column queries; use `session.exec()` for DML statements, including `UPDATE ... RETURNING`.
+- Run textual SQL in Session-based repositories through `session.connection().execute()` using that Session's transaction. Flush pending ORM writes first if the SQL needs to read them; do not open a separate connection or commit it independently.
+- Keep SQLAlchemy Core repositories on `connection.execute()` / `await connection.execute()` with SQLAlchemy statements, and use psycopg's execution API for psycopg locks. Do not use deprecated SQLModel `Session.execute()` or `Session.query()`.
 - Create and close async graph resources within each Celery task's event loop; do not share them across forks or closed loops.
 - Preserve ticket_id as the graph thread_id and use the same PostgreSQL ticket lock for worker execution and API resume.
 - Inspect checkpoints before execution: preserve interrupts, continue unfinished work, and avoid replaying completed workflows.

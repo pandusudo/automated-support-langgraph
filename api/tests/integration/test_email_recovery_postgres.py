@@ -229,6 +229,9 @@ def test_operator_reconciliation_is_audited_and_never_sends(
                 == "queued"
             )
             graph.ainvoke.assert_not_called()
+            execution = await repo.begin_attempt(event["id"])
+            tickets = tickets.fenced(execution["run_token"])
+
             assert (
                 await tickets.claim("delivery-key", event["ticket_id"], "Test")
                 is claim_again

@@ -87,7 +87,7 @@ class TicketRepository:
                         if current.run_token != execution_token:
                             raise RuntimeError("Refusing stale worker delivery reclaim")
 
-                    result = session.execute(
+                    result = session.exec(
                         update(Delivery)
                         .where(Delivery.key == key, Delivery.status == "not_sent")
                         .values(status="claimed")

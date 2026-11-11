@@ -132,13 +132,17 @@ class DocumentRepository:
         )
 
         with self._session() as session:
-            rows = session.execute(
-                stmt,
-                params={
-                    "query_text": query_text,
-                    "query": vector_literal,
-                    "limit": limit,
-                },
-            ).fetchall()
+            rows = (
+                session.connection()
+                .execute(
+                    stmt,
+                    parameters={
+                        "query_text": query_text,
+                        "query": vector_literal,
+                        "limit": limit,
+                    },
+                )
+                .fetchall()
+            )
 
         return rows

@@ -46,7 +46,7 @@ def test_rewrite_history(monkeypatch):
 
 def test_empty_knowledge_skips_scoring_model(monkeypatch):
     session = Mock()
-    session.execute.return_value.fetchall.return_value = []
+    session.connection.return_value.execute.return_value.fetchall.return_value = []
     monkeypatch.setattr(
         retrieval.document_repository,
         "Session",

@@ -2,7 +2,7 @@
 
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 from config.settings import settings
 from repositories.documents import DocumentRepository
@@ -36,8 +36,6 @@ class AsyncTicketRepository(AsyncRepository):
         if self.execution_token is None:
             return await super().call(method, *args)
 
-        from sqlalchemy import select
-
         from models.email_events import EmailEvent
         from models.outcomes import Delivery
 
@@ -59,11 +57,11 @@ class AsyncTicketRepository(AsyncRepository):
                     else:
                         ticket_id = args[0]
 
-                    current = session.execute(
+                    current = session.exec(
                         select(EmailEvent.run_token)
                         .where(EmailEvent.ticket_id == ticket_id)
                         .with_for_update()
-                    ).scalar_one()
+                    ).one()
 
                     if current != self.execution_token:
                         raise RuntimeError("Refusing stale worker database write")
