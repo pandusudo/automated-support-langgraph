@@ -535,3 +535,24 @@ A webhook acceptance response does not promise any particular classification.
 For deterministic CI, tests/worker_fixture.py replaces LLM and SMTP calls while
 using a real Celery prefork worker, Redis, and PostgreSQL checkpoints. Enable
 RUN_CELERY_INTEGRATION=1 with isolated TEST_DATABASE_URL and TEST_REDIS_URL.
+
+### Diagnosing worker graph failures
+
+Follow worker output with docker compose logs -f --tail=200 worker (use
+-f ../docker-compose.yml when running from api/). Restart the worker after source
+changes; Celery does not reload task code automatically.
+
+Email graph failed records include the internal event_id, ticket_id, status,
+error_type, cause_types, and application source locations. When available, they
+also include the LangGraph node, upstream HTTP status, allowlisted provider error
+code, SMTP reply code, OS errno, or PostgreSQL SQLSTATE. For example,
+AuthenticationError with status_code=401 points to upstream API authentication;
+SMTP code 535 indicates SMTP authentication rejection; SQLSTATE 28P01 indicates
+PostgreSQL password authentication failure. Follow the reported source location
+and check the corresponding service configuration.
+
+These diagnostics deliberately exclude exception messages, response bodies,
+request headers, prompts, email contents, SQL parameters, and traceback locals.
+Unknown failures may need additional targeted, redacted diagnostics; do not enable
+raw payload logging to investigate them. Logs are diagnostic only and do not
+change retry, delivery reconciliation, or event status behavior.

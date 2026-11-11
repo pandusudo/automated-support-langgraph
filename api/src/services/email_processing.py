@@ -3,6 +3,7 @@
 import logging
 
 from config.async_db import async_ticket_lock
+from utils.error_logging import error_details
 
 logger = logging.getLogger(__name__)
 
@@ -47,17 +48,18 @@ async def process_event(event_id, repository, graph):
             await graph.ainvoke(initial, config)
             snapshot = await graph.aget_state(config)
             status = checkpoint_status(snapshot)
-        except Exception:
+        except Exception as error:
             status = (
                 "needs_reconciliation"
                 if await repository.uncertain_delivery(event["ticket_id"])
                 else "failed"
             )
             logger.error(
-                "Email graph failed event_id=%s ticket_id=%s status=%s",
+                "Email graph failed event_id=%s ticket_id=%s status=%s details=%s",
                 event_id,
                 event["ticket_id"],
                 status,
+                error_details(error),
             )
 
         await repository.set_status(event_id, status)

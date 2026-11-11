@@ -142,6 +142,8 @@ def test_worker_failure_is_visible_without_leaking_body(uncertain, expected, cap
 
     asyncio.run(run())
     assert "private-email-body" not in caplog.text
+    assert "error_type" in caplog.text
+    assert "RuntimeError" in caplog.text
 
 
 def test_celery_entrypoint_owns_runtime_per_task(monkeypatch):

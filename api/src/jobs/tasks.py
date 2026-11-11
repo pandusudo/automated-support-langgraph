@@ -20,6 +20,7 @@ from repositories.async_graph import (
 from repositories.email_events import EmailEventRepository
 from services.email_processing import process_event
 from services.errors import ApplicationError, ErrorKind
+from utils.error_logging import error_details
 
 logger = logging.getLogger(__name__)
 app = create_celery_app()
@@ -71,10 +72,18 @@ def process_email(self, event_id: str):
                 countdown=5, max_retries=12, exc=RuntimeError("Ticket is busy")
             )
 
-        logger.error("Email task unavailable event_id=%s", event_id)
+        logger.error(
+            "Email task unavailable event_id=%s details=%s",
+            event_id,
+            error_details(error),
+        )
 
         raise RuntimeError("Email task unavailable") from None
-    except Exception:
-        logger.error("Email task infrastructure failure event_id=%s", event_id)
+    except Exception as error:
+        logger.error(
+            "Email task infrastructure failure event_id=%s details=%s",
+            event_id,
+            error_details(error),
+        )
 
         raise RuntimeError("Email task infrastructure failure") from None
