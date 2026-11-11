@@ -1,10 +1,10 @@
-import asyncio
 import hashlib
 import re
 import time
 from difflib import SequenceMatcher
 
 from config.settings import settings
+from utils.delivery import run_sender
 
 
 def prepare_review(state):
@@ -209,7 +209,7 @@ async def asend_email(state, ticket_repository, sender):
     key = ticket.ticket_id + ":" + hashlib.sha256(body.encode()).hexdigest()
 
     if await ticket_repository.claim(key, ticket.ticket_id, body):
-        await asyncio.to_thread(sender, ticket.email, body)
+        await run_sender(sender, ticket.email, body)
         await ticket_repository.delivered(key)
 
     reviewed = state.get("review_decision") in ("approve", "edit")

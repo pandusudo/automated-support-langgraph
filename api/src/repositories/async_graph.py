@@ -25,8 +25,55 @@ class AsyncRepository:
 
 
 class AsyncTicketRepository(AsyncRepository):
-    def __init__(self, engine):
+    def __init__(self, engine, execution_token=None):
         super().__init__(engine, TicketRepository)
+        self.execution_token = execution_token
+
+    def fenced(self, token):
+        return AsyncTicketRepository(self.engine, token)
+
+    async def call(self, method, *args):
+        if self.execution_token is None:
+            return await super().call(method, *args)
+
+        from sqlalchemy import select
+
+        from models.email_events import EmailEvent
+        from models.outcomes import Delivery
+
+        async with self.engine.connect() as connection:
+
+            def execute(sync_connection):
+                with Session(bind=sync_connection) as session:
+                    if method == "create":
+                        ticket_id = args[0].ticket_id
+                    elif method == "claim":
+                        ticket_id = args[1]
+                    elif method == "delivered":
+                        delivery = session.get(Delivery, args[0])
+
+                        if delivery is None:
+                            raise RuntimeError("Missing delivery claim")
+
+                        ticket_id = delivery.ticket_id
+                    else:
+                        ticket_id = args[0]
+
+                    current = session.execute(
+                        select(EmailEvent.run_token)
+                        .where(EmailEvent.ticket_id == ticket_id)
+                        .with_for_update()
+                    ).scalar_one()
+
+                    if current != self.execution_token:
+                        raise RuntimeError("Refusing stale worker database write")
+
+                    repo = TicketRepository(session)
+                    repo.execution_token = self.execution_token
+
+                    return getattr(repo, method)(*args)
+
+            return await connection.run_sync(execute)
 
     async def create(self, ticket):
         return await self.call("create", ticket)

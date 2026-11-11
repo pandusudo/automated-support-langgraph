@@ -1,7 +1,7 @@
 """Database table models, imported here to register SQLModel metadata."""
 
 from models.documents import Document, DocumentEmbedding
-from models.email_events import EmailEvent, EmailOutbox
+from models.email_events import EmailEvent, EmailOutbox, EmailRecoveryAction
 from models.outcomes import Delivery, TicketOutcome
 from models.tickets import Ticket
 
@@ -13,4 +13,5 @@ __all__ = [
     "TicketOutcome",
     "EmailEvent",
     "EmailOutbox",
+    "EmailRecoveryAction",
 ]

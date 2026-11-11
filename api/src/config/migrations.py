@@ -13,7 +13,7 @@ from config.db import engine
 from config.settings import settings
 
 BASELINE = "0001_baseline"
-CURRENT_REVISION = "0002_email_outbox"
+CURRENT_REVISION = "0003_email_recovery"
 BASELINE_TABLES = {
     "document",
     "documentembedding",

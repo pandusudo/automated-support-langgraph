@@ -15,7 +15,7 @@ Keep released revisions immutable. Prefer additive changes, resumable backfills,
 and separate contract releases. Destructive downgrade is disabled.
 
 Future releases must explicitly define tested compatible schema revisions;
-the runtime currently requires the phase 2 revision 0002_email_outbox. Test compatibility of
+the runtime currently requires the phase 4 revision 0003_email_recovery. Test compatibility of
 checkpoint library upgrades as well as application schema changes.
 
 Production rollout still requires two API slots behind Nginx, graceful traffic

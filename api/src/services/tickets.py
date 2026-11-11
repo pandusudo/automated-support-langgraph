@@ -142,11 +142,28 @@ async def resume(
             except ValueError as error:
                 raise ApplicationError(ErrorKind.INVALID_INPUT, str(error)) from error
 
+        resume_config = config(ticket_id)
+        execution = None
+
+        if email_event_repository is not None:
+            execution = await email_event_repository.begin_resume(ticket_id)
+
         try:
-            result = await graph.ainvoke(
-                Command(resume={payload.interrupt_id: decision.model_dump()}),
-                config(ticket_id),
+            command: Command[Any] = Command(
+                resume={payload.interrupt_id: decision.model_dump()}
             )
+
+            if execution is not None:
+                from services.email_processing import invoke_with_heartbeat
+
+                resume_config.setdefault("configurable", {})["email_run_token"] = (
+                    execution["run_token"]
+                )
+                result = await invoke_with_heartbeat(
+                    graph, command, resume_config, email_event_repository, execution
+                )
+            else:
+                result = await graph.ainvoke(command, resume_config)
         except Exception:
             if email_event_repository is not None:
                 await email_event_repository.mark_ticket_failure(ticket_id)

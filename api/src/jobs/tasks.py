@@ -68,9 +68,8 @@ def process_email(self, event_id: str):
         return asyncio.run(execute_event(event_id))
     except ApplicationError as error:
         if error.kind == ErrorKind.CONFLICT:
-            raise self.retry(
-                countdown=5, max_retries=12, exc=RuntimeError("Ticket is busy")
-            )
+            # Another owner holds the ticket lock; recovery will inspect it later.
+            return "busy"
 
         logger.error(
             "Email task unavailable event_id=%s details=%s",

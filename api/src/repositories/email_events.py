@@ -4,16 +4,17 @@ import hashlib
 import json
 from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from models.email_events import EmailEvent, EmailOutbox
+from repositories.email_recovery import RecoveryRepository
 from schemas.webhooks import EmailWebhook
 from services.errors import ApplicationError, ErrorKind
 
 
-class EmailEventRepository:
+class EmailEventRepository(RecoveryRepository):
     def __init__(self, engine: AsyncEngine):
         self.engine = engine
 
@@ -113,7 +114,13 @@ class EmailEventRepository:
             await conn.execute(
                 update(EmailEvent)
                 .where(EmailEvent.id == event_id)
-                .values(status=status)
+                .values(
+                    status=status,
+                    run_token=None,
+                    heartbeat_at=None,
+                    next_attempt_at=None,
+                    updated_at=func.now(),
+                )
             )
 
     async def uncertain_delivery(self, ticket_id: str) -> bool:
@@ -123,7 +130,10 @@ class EmailEventRepository:
             return (
                 await conn.execute(
                     select(Delivery.key)
-                    .where(Delivery.ticket_id == ticket_id, Delivery.status != "sent")
+                    .where(
+                        Delivery.ticket_id == ticket_id,
+                        Delivery.status.not_in(("sent", "not_sent")),
+                    )
                     .limit(1)
                 )
             ).first() is not None
@@ -137,7 +147,13 @@ class EmailEventRepository:
             await conn.execute(
                 update(EmailEvent)
                 .where(EmailEvent.ticket_id == ticket_id)
-                .values(status=checkpoint_status(snapshot))
+                .values(
+                    status=checkpoint_status(snapshot),
+                    run_token=None,
+                    heartbeat_at=None,
+                    next_attempt_at=None,
+                    updated_at=func.now(),
+                )
             )
 
     async def mark_ticket_failure(self, ticket_id: str) -> None:
@@ -153,5 +169,25 @@ class EmailEventRepository:
             await conn.execute(
                 update(EmailEvent)
                 .where(EmailEvent.ticket_id == ticket_id)
-                .values(status=status)
+                .values(
+                    status=status,
+                    run_token=None,
+                    heartbeat_at=None,
+                    next_attempt_at=None,
+                    updated_at=func.now(),
+                )
             )
+
+    async def delivery_statuses(self, ticket_id: str) -> list[dict]:
+        from models.outcomes import Delivery
+
+        async with self.engine.connect() as conn:
+            rows = (
+                await conn.execute(
+                    select(Delivery.key, Delivery.status).where(
+                        Delivery.ticket_id == ticket_id
+                    )
+                )
+            ).mappings()
+
+            return [dict(row) for row in rows]

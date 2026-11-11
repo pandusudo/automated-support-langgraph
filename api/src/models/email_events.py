@@ -15,6 +15,7 @@ class EmailEvent(SQLModel, table=True):
     __tablename__ = "email_event"
     __table_args__ = (
         UniqueConstraint("source", "event_id", name="uq_email_event_source_event"),
+        Index("ix_email_event_recovery", "status", "heartbeat_at", "updated_at"),
     )
     id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True)
     source: str = "generic"
@@ -25,6 +26,19 @@ class EmailEvent(SQLModel, table=True):
     subject: str
     body: str
     status: str = "queued"
+    attempts: int = 0
+    run_token: str | None = None
+    heartbeat_at: datetime | None = Field(
+        default=None, sa_column=Column(DateTime(timezone=True))
+    )
+    next_attempt_at: datetime | None = Field(
+        default=None, sa_column=Column(DateTime(timezone=True))
+    )
+    last_error_type: str | None = None
+    updated_at: datetime = Field(
+        default_factory=utcnow,
+        sa_column=Column(DateTime(timezone=True), nullable=False),
+    )
     created_at: datetime = Field(
         default_factory=utcnow,
         sa_column=Column(DateTime(timezone=True), nullable=False),
@@ -50,4 +64,17 @@ class EmailOutbox(SQLModel, table=True):
     )
     published_at: datetime | None = Field(
         default=None, sa_column=Column(DateTime(timezone=True))
+    )
+
+
+class EmailRecoveryAction(SQLModel, table=True):
+    __tablename__ = "email_recovery_action"
+    id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True)
+    event_id: str = Field(foreign_key="email_event.id", index=True)
+    action: str
+    delivery_key: str | None = None
+    note: str
+    created_at: datetime = Field(
+        default_factory=utcnow,
+        sa_column=Column(DateTime(timezone=True), nullable=False),
     )

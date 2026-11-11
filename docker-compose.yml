@@ -77,6 +77,7 @@ services:
     volumes:
       - ./api/src:/code/src
     environment:
+      SMTP_HOST: host.docker.internal
       CELERY_BROKER_URL: redis://redis:6379/0
       DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-support_tickets}
     env_file:
@@ -85,6 +86,23 @@ services:
       db:
         condition: service_healthy
       redis:
+        condition: service_healthy
+    stop_grace_period: 650s
+
+  reconciler:
+    build:
+      context: ./api
+      dockerfile: Dockerfile.dev
+    restart: unless-stopped
+    command: ["python", "-m", "jobs.recovery", "recover", "--loop"]
+    volumes:
+      - ./api/src:/code/src
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-support_tickets}
+    env_file:
+      - ./api/.env
+    depends_on:
+      db:
         condition: service_healthy
     stop_grace_period: 120s
 

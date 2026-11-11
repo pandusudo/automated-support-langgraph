@@ -33,12 +33,37 @@ def test_baseline_replay_preserves_data():
                 )
             )
             conn.commit()
+            command.upgrade(config, "0002_email_outbox")
+            conn.execute(
+                text(
+                    "INSERT INTO email_event (id,source,event_id,ticket_id,payload_hash,sender,subject,body,status,created_at) VALUES ('legacy-event','generic','legacy-public','legacy-ticket','test-hash','test@example.com','Test','preserve-email','processing',now())"
+                )
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO email_outbox (id,event_id,task_id,attempts,available_at) VALUES ('legacy-outbox','legacy-event','legacy-task',1,now())"
+                )
+            )
+            conn.commit()
             command.upgrade(config, "head")
+            row = conn.execute(
+                text(
+                    "SELECT body,status,attempts FROM email_event WHERE id='legacy-event'"
+                )
+            ).one()
+            assert tuple(row) == ("preserve-email", "processing", 1)
+            assert (
+                conn.execute(
+                    text("SELECT task_id FROM email_outbox WHERE id='legacy-outbox'")
+                ).scalar_one()
+                == "legacy-task"
+            )
+
             assert (
                 conn.execute(
                     text("SELECT version_num FROM alembic_version")
                 ).scalar_one()
-                == "0002_email_outbox"
+                == "0003_email_recovery"
             )
             assert (
                 conn.execute(text("SELECT content FROM document")).scalar_one()

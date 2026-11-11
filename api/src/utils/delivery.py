@@ -30,3 +30,21 @@ def smtp_send(recipient: str, body: str) -> None:
 
         if refused:
             raise RuntimeError("SMTP recipient rejected")
+
+
+async def run_sender(sender, recipient: str, body: str) -> None:
+    """Keep ownership until a blocking SMTP call finishes, including cancellation."""
+    import asyncio
+
+    task = asyncio.create_task(asyncio.to_thread(sender, recipient, body))
+
+    try:
+        await asyncio.shield(task)
+    except asyncio.CancelledError:
+        # A thread cannot be cancelled. Drain it before releasing the ticket lock.
+        try:
+            await task
+        except Exception:
+            pass  # Delivery remains claimed and requires operator reconciliation.
+
+        raise

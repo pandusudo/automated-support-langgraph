@@ -83,6 +83,16 @@ def build_graph(
         async def aretrieve(state, config: RunnableConfig):
             return await ascore_relevance(state, document_repository, config=config)
 
+    def execution_repository(config):
+        from repositories.async_graph import AsyncTicketRepository
+
+        token = config.get("configurable", {}).get("email_run_token")
+
+        if token and isinstance(ticket_repository, AsyncTicketRepository):
+            return ticket_repository.fenced(token)
+
+        return ticket_repository
+
     async def acreate_and_store(state, config: RunnableConfig):
         ticket_id = config["configurable"]["thread_id"]
 
@@ -90,18 +100,18 @@ def build_graph(
             raise ValueError("ticket_id must match thread_id")
 
         update = create_ticket({**state, "ticket_id": ticket_id})
-        await ticket_repository.create(update["ticket"])
+        await execution_repository(config).create(update["ticket"])
 
         return update
 
-    async def asend(state):
-        return await handling.asend_email(state, ticket_repository, sender)
+    async def asend(state, config: RunnableConfig):
+        return await handling.asend_email(state, execution_repository(config), sender)
 
-    async def ahandoff(state):
-        return await handling.amanual_handoff(state, ticket_repository)
+    async def ahandoff(state, config: RunnableConfig):
+        return await handling.amanual_handoff(state, execution_repository(config))
 
-    async def afinalize(state):
-        return await handling.afinalize(state, ticket_repository)
+    async def afinalize(state, config: RunnableConfig):
+        return await handling.afinalize(state, execution_repository(config))
 
     builder = StateGraph(TicketState)
 

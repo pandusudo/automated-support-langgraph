@@ -73,3 +73,10 @@ worker: ## Run one Celery prefork slot for inbound email
 
 dispatcher: ## Continuously publish committed outbox entries
 	$(UV) run --locked python -m jobs.dispatcher --loop
+
+.PHONY: recover-once reconciler
+recover-once: ## Inspect stale jobs and requeue safely once
+	$(UV) run --locked python -m jobs.recovery recover --once
+
+reconciler: ## Recover stale jobs every minute without invoking graph nodes
+	$(UV) run --locked python -m jobs.recovery recover --loop

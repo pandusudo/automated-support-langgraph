@@ -19,6 +19,7 @@ def event():
         "subject": "Account",
         "body": "Help",
         "status": "queued",
+        "attempts": 0,
     }
 
 
@@ -31,6 +32,22 @@ def repository(row):
     async def set_status(_, status):
         row["status"] = status
 
+    async def begin_attempt(_):
+        row["attempts"] += 1
+        row["run_token"] = "test-run"
+        row["status"] = "processing"
+
+        return dict(row)
+
+    async def finish_attempt(_, token, status, error_type=None, delay=None):
+        row["status"] = status
+        row["run_token"] = None
+
+    repo.due = AsyncMock(return_value=True)
+    repo.begin_attempt = AsyncMock(side_effect=begin_attempt)
+    repo.finish_attempt = AsyncMock(side_effect=finish_attempt)
+    repo.heartbeat = AsyncMock()
+    repo.begin_resume = AsyncMock(return_value=None)
     repo.set_status = AsyncMock(side_effect=set_status)
 
     return repo
@@ -125,7 +142,7 @@ def test_worker_failure_is_visible_without_leaking_body(uncertain, expected, cap
     async def run():
         row = event()
         repo = repository(row)
-        repo.uncertain_delivery.return_value = uncertain
+        repo.uncertain_delivery.side_effect = [False, False, uncertain]
         graph = Mock(
             aget_state=AsyncMock(
                 return_value=SimpleNamespace(
@@ -136,7 +153,9 @@ def test_worker_failure_is_visible_without_leaking_body(uncertain, expected, cap
         )
         assert await process_event("event-1", repo, graph) == expected
         graph.ainvoke.assert_awaited_once_with(
-            None, {"configurable": {"thread_id": "ticket-1"}}
+            None,
+            {"configurable": {"thread_id": "ticket-1", "email_run_token": "test-run"}},
+            durability="sync",
         )
         assert row["status"] == expected
 

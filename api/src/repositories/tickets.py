@@ -4,7 +4,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import text, update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
@@ -16,6 +16,8 @@ from models.tickets import Ticket
 
 class TicketRepository:
     """Reuse a caller's session, or open a short session for standalone operations."""
+
+    execution_token: str | None = None
 
     def __init__(self, session: Session | None = None):
         self.session = session
@@ -69,6 +71,36 @@ class TicketRepository:
             except IntegrityError:
                 session.rollback()
                 record = session.get(Delivery, key)
+
+                if record is not None and record.status == "not_sent":
+                    execution_token = getattr(self, "execution_token", None)
+
+                    if execution_token is not None:
+                        from models.email_events import EmailEvent
+
+                        current = session.exec(
+                            select(EmailEvent)
+                            .where(EmailEvent.ticket_id == ticket_id)
+                            .with_for_update()
+                        ).one()
+
+                        if current.run_token != execution_token:
+                            raise RuntimeError("Refusing stale worker delivery reclaim")
+
+                    result = session.execute(
+                        update(Delivery)
+                        .where(Delivery.key == key, Delivery.status == "not_sent")
+                        .values(status="claimed")
+                        .returning(Delivery.key)
+                    )
+                    session.commit()
+
+                    if result.scalar_one_or_none() is not None:
+                        return True
+
+                    raise RuntimeError(
+                        "Delivery claim changed; reconcile before retrying"
+                    )
 
                 if record is None or record.status != "sent":
                     raise RuntimeError(

@@ -556,3 +556,22 @@ request headers, prompts, email contents, SQL parameters, and traceback locals.
 Unknown failures may need additional targeted, redacted diagnostics; do not enable
 raw payload logging to investigate them. Logs are diagnostic only and do not
 change retry, delivery reconciliation, or event status behavior.
+
+### Phase 4: bounded retry and recovery
+
+Phase 4 supersedes the phase 3 limitations about missing recovery. Worker graph
+attempts are persisted in PostgreSQL, capped at three, and retried through the
+outbox after 30/120 seconds for recognized transient failures. Heartbeats,
+execution tokens, task timeouts, and a periodic reconciler recover stale work
+and old queued publications while preserving ticket locks and checkpoints.
+Uncertain SMTP results still require an explicit audited operator decision.
+
+Use make reconciler or the reconciler Compose service; make recover-once runs a
+single recovery batch. Inspection, manual retry, and delivery reconciliation are
+available through python -m jobs.recovery. See [email recovery operations](docs/email-recovery.md)
+for upgrade instructions, safety limits, command examples, and the isolated
+crash-injection test harness. Never enable fault injection against live jobs.
+
+Apply Alembic revision 0003_email_recovery before restarting the updated services.
+It adds recovery fields and email_recovery_action without deleting existing data.
+Worker concurrency remains one; four-slot workers and capacity tuning are phase 5.
