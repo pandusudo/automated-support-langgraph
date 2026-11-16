@@ -18,6 +18,73 @@ class EmailEventRepository(RecoveryRepository):
     def __init__(self, engine: AsyncEngine):
         self.engine = engine
 
+    async def operational_stats(self) -> dict:
+        """Durable workload counts, not Redis queue depth or historical metrics."""
+        statuses = dict.fromkeys(
+            (
+                "queued",
+                "processing",
+                "pending_review",
+                "completed",
+                "failed",
+                "needs_reconciliation",
+            ),
+            0,
+        )
+
+        async with self.engine.connect() as conn:
+            rows = await conn.execute(
+                select(EmailEvent.status, func.count()).group_by(EmailEvent.status)
+            )
+            statuses.update({status: count for status, count in rows})
+            oldest_age = (
+                await conn.execute(
+                    select(
+                        func.extract(
+                            "epoch", func.now() - func.min(EmailEvent.created_at)
+                        )
+                    ).where(EmailEvent.status == "queued")
+                )
+            ).scalar_one()
+            unpublished = EmailOutbox.published_at.is_(None)
+            ready = (
+                unpublished
+                & (EmailOutbox.available_at <= func.now())
+                & (
+                    EmailOutbox.lease_until.is_(None)
+                    | (EmailOutbox.lease_until < func.now())
+                )
+            )
+            outbox = (
+                (
+                    await conn.execute(
+                        select(
+                            func.count().filter(unpublished).label("unpublished"),
+                            func.count().filter(ready).label("ready"),
+                        ).select_from(EmailOutbox)
+                    )
+                )
+                .mappings()
+                .one()
+            )
+            stale = (
+                await conn.execute(
+                    select(func.count())
+                    .select_from(EmailEvent)
+                    .join(EmailOutbox, EmailEvent.id == EmailOutbox.event_id)
+                    .where(self.stale_condition())
+                )
+            ).scalar_one()
+
+        return {
+            "events": statuses,
+            "oldest_queued_age_seconds": max(0, round(float(oldest_age)))
+            if oldest_age is not None
+            else None,
+            "outbox": dict(outbox),
+            "stale_candidates": stale,
+        }
+
     async def accept(self, payload: EmailWebhook) -> dict:
         canonical = json.dumps(
             payload.model_dump(mode="json"),

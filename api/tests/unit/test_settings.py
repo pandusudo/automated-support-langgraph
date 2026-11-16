@@ -148,3 +148,35 @@ def test_workflow_models_are_configurable_from_environment(monkeypatch):
 def test_workflow_model_rejects_blank(field):
     with pytest.raises(ValidationError):
         Settings(_env_file=None, database_url=FAKE_DB, **{field: "   "})
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("celery_worker_concurrency", 0),
+        ("celery_worker_concurrency", 33),
+        ("worker_db_pool_size", 1),
+        ("worker_checkpoint_pool_size", 0),
+    ],
+)
+def test_worker_capacity_rejects_invalid_limits(field, value):
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, database_url=FAKE_DB, **{field: value})
+
+
+def test_worker_capacity_is_configurable(monkeypatch):
+    from config.settings import settings
+    from jobs.celery_app import create_celery_app
+
+    monkeypatch.setenv("CELERY_WORKER_CONCURRENCY", "2")
+    config = Settings(_env_file=None, database_url=FAKE_DB)
+    monkeypatch.setattr(
+        settings, "celery_worker_concurrency", config.celery_worker_concurrency
+    )
+    app = create_celery_app()
+
+    try:
+        assert app.conf.worker_concurrency == 2
+        assert app.conf.worker_prefetch_multiplier == 1
+    finally:
+        app.close()

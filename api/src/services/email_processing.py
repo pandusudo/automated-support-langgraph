@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import time
 
 from config.async_db import async_ticket_lock
 from jobs.retry_policy import HEARTBEAT_SECONDS, MAX_ATTEMPTS, retry_delay, transient
@@ -103,6 +104,13 @@ async def process_event(event_id, repository, graph):
             return "needs_reconciliation"
 
         config["configurable"]["email_run_token"] = attempt["run_token"]
+        started = time.monotonic()
+        logger.info(
+            "Email graph started event_id=%s ticket_id=%s attempt=%s",
+            event_id,
+            event["ticket_id"],
+            attempt["attempts"],
+        )
 
         try:
             initial = (
@@ -133,12 +141,13 @@ async def process_event(event_id, repository, graph):
                 status = "failed"
 
             logger.error(
-                "Email graph failed event_id=%s ticket_id=%s status=%s attempt=%s retry_delay=%s details=%s",
+                "Email graph failed event_id=%s ticket_id=%s status=%s attempt=%s retry_delay=%s duration_ms=%s details=%s",
                 event_id,
                 event["ticket_id"],
                 status,
                 attempt["attempts"],
                 delay,
+                round((time.monotonic() - started) * 1000),
                 error_details(error),
             )
             await repository.finish_attempt(
@@ -148,5 +157,13 @@ async def process_event(event_id, repository, graph):
             return status
 
         await repository.finish_attempt(event_id, attempt["run_token"], status)
+        logger.info(
+            "Email graph finished event_id=%s ticket_id=%s attempt=%s status=%s duration_ms=%s",
+            event_id,
+            event["ticket_id"],
+            attempt["attempts"],
+            status,
+            round((time.monotonic() - started) * 1000),
+        )
 
         return status

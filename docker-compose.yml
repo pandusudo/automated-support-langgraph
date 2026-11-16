@@ -73,7 +73,7 @@ services:
       context: ./api
       dockerfile: Dockerfile.dev
     restart: unless-stopped
-    command: ["celery", "-A", "jobs.tasks:app", "worker", "--pool=prefork", "--concurrency=1", "--queues=inbound_email", "--loglevel=INFO"]
+    command: ["celery", "-A", "jobs.tasks:app", "worker", "--pool=prefork", "--queues=inbound_email", "--loglevel=INFO"]
     volumes:
       - ./api/src:/code/src
     environment:

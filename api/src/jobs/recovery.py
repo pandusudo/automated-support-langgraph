@@ -34,7 +34,9 @@ async def recover_once(repository, graph) -> dict:
 
 async def execute(args):
     async with runtime() as (repository, graph):
-        if args.command == "inspect":
+        if args.command == "stats":
+            print(json.dumps(await repository.operational_stats()))
+        elif args.command == "inspect":
             event = await repository.get(args.event_id)
             deliveries = await repository.delivery_statuses(event["ticket_id"])
             print(
@@ -117,6 +119,7 @@ async def run(args):
 def main():
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("stats", help="Durable workload counts; no email content")
     recover = commands.add_parser("recover")
     mode = recover.add_mutually_exclusive_group(required=True)
     mode.add_argument("--once", action="store_true")

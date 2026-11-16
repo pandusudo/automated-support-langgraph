@@ -97,13 +97,16 @@ class AsyncDocumentRepository(AsyncRepository):
         return await self.call("search_knowledge", query, vector, limit)
 
 
-def create_graph_engine():
+def create_graph_engine(*, pool_size: int = 5, max_overflow: int = 10):
     url = make_url(settings.database_url.get_secret_value()).set(
         drivername="postgresql+psycopg"
     )
 
     return create_async_engine(
         url,
+        pool_size=pool_size,
+        max_overflow=max_overflow,
+        pool_timeout=10,
         connect_args={
             "connect_timeout": 5,
             "prepare_threshold": 0 if settings.postgres_pooler_enabled else 5,

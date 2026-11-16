@@ -14,6 +14,7 @@ def create_celery_app() -> Celery:
         broker=settings.celery_broker_url.get_secret_value(),
     )
     app.conf.update(
+        worker_concurrency=settings.celery_worker_concurrency,
         task_serializer="json",
         accept_content=["json"],
         task_ignore_result=True,

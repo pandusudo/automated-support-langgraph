@@ -17,4 +17,6 @@ Revision 0003_email_recovery adds attempt/liveness fields to email_event and an
 operator audit table. Stop old worker/dispatcher processes gracefully before
 upgrading. Existing processing events are counted as one prior attempt; existing
 bodies, statuses, identities, and delivery records are retained. The new runtime
-requires 0003_email_recovery. See ../docs/email-recovery.md for the release sequence.
+requires 0003_email_recovery. Take and verify a backup, stop background processes
+gracefully, run make migrate, then restart services and check readiness. See
+../README.md for current worker and recovery operations.

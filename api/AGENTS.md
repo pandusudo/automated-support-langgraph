@@ -46,6 +46,7 @@ Run from the api/ directory:
 - Worker: `make worker`
 - Continuous dispatcher: `make dispatcher`
 - Single dispatcher batch: `make dispatch-once`
+- Email workload counts: `make email-stats`
 
 ## Verification
 
@@ -71,6 +72,7 @@ changes do not require the full code test suite.
 - Run textual SQL in Session-based repositories through `session.connection().execute()` using that Session's transaction. Flush pending ORM writes first if the SQL needs to read them; do not open a separate connection or commit it independently.
 - Keep SQLAlchemy Core repositories on `connection.execute()` / `await connection.execute()` with SQLAlchemy statements, and use psycopg's execution API for psycopg locks. Do not use deprecated SQLModel `Session.execute()` or `Session.query()`.
 - Create and close async graph resources within each Celery task's event loop; do not share them across forks or closed loops.
+- Worker concurrency defaults to four prefork slots. Keep per-task repository/checkpoint pools bounded and account for dedicated ticket locks when sizing database capacity; see README.md.
 - Preserve ticket_id as the graph thread_id and use the same PostgreSQL ticket lock for worker execution and API resume.
 - Inspect checkpoints before execution: preserve interrupts, continue unfinished work, and avoid replaying completed workflows.
 - Commit email events and outbox entries atomically. Publish outside the database transaction using fenced leases.
@@ -120,4 +122,4 @@ async def process(ticket_id: str):
 - Don't replay legacy data conversions, blindly stamp head, delete existing data, or automatically downgrade a live database.
 - Don't automatically resend when SMTP delivery is uncertain. Preserve durable delivery claims and require reconciliation.
 - Don't assume Celery task IDs provide deduplication or that SMTP delivery is exactly once.
-- Don't commit secrets, .env files, database backups, or task-generated context/memory notes. Keep temporary notes in ignored local storage; CLAUDE.md and AGENTS.md remain eligible for Git tracking.
+- Don't commit secrets, .env files, database backups, or task-generated context/memory notes. Shared documentation must help users use, configure, operate, or self-host the project and describe current behavior, regardless of whether AI helped write it. Keep conversation history, AI task plans, completion reports, implementation chronology, and task-specific notes in Git-ignored .local/ storage. CLAUDE.md and AGENTS.md remain eligible for Git tracking as durable project instructions.

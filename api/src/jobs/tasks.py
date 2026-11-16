@@ -2,6 +2,8 @@
 
 import asyncio
 import logging
+import os
+import time
 from contextlib import asynccontextmanager
 
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
@@ -29,11 +31,12 @@ app = create_celery_app()
 @asynccontextmanager
 async def runtime():
     await asyncio.to_thread(check_schema)
-    engine = create_graph_engine()
+    engine = create_graph_engine(pool_size=settings.worker_db_pool_size, max_overflow=0)
     pool = AsyncConnectionPool(
         settings.database_url.get_secret_value(),
         min_size=1,
-        max_size=3,
+        max_size=settings.worker_checkpoint_pool_size,
+        timeout=10,
         kwargs={
             "autocommit": True,
             "row_factory": dict_row,
@@ -64,11 +67,25 @@ async def execute_event(event_id: str):
 
 @app.task(name=TASK, bind=True)
 def process_email(self, event_id: str):
+    started = time.monotonic()
+    task_id = self.request.id
+    status = "infrastructure_failure"
+    logger.info(
+        "Email task started event_id=%s task_id=%s pid=%s",
+        event_id,
+        task_id,
+        os.getpid(),
+    )
+
     try:
-        return asyncio.run(execute_event(event_id))
+        status = asyncio.run(execute_event(event_id))
+
+        return status
     except ApplicationError as error:
         if error.kind == ErrorKind.CONFLICT:
             # Another owner holds the ticket lock; recovery will inspect it later.
+            status = "busy"
+
             return "busy"
 
         logger.error(
@@ -86,3 +103,12 @@ def process_email(self, event_id: str):
         )
 
         raise RuntimeError("Email task infrastructure failure") from None
+    finally:
+        logger.info(
+            "Email task finished event_id=%s task_id=%s pid=%s status=%s duration_ms=%s",
+            event_id,
+            task_id,
+            os.getpid(),
+            status,
+            round((time.monotonic() - started) * 1000),
+        )

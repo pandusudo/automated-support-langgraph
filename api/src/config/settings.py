@@ -73,6 +73,9 @@ class Settings(BaseSettings):
 
     email_webhook_token: SecretStr = SecretStr("")
     celery_broker_url: SecretStr = SecretStr("redis://localhost:6380/0")
+    celery_worker_concurrency: int = Field(default=4, ge=1, le=32)
+    worker_db_pool_size: int = Field(default=2, ge=2, le=10)
+    worker_checkpoint_pool_size: int = Field(default=2, ge=1, le=10)
 
     max_regenerate: int = 2
     admin_draft_model: str = ""

@@ -165,6 +165,46 @@ def test_lost_broker_message_requeues_without_consuming_attempt(database, monkey
     asyncio.run(run())
 
 
+def test_operational_stats_distinguish_workload_outbox_and_stale(database, monkeypatch):
+    async def run():
+        async with repository(database, monkeypatch) as repo:
+            empty = await repo.operational_stats()
+            assert sum(empty["events"].values()) == 0
+            assert empty["oldest_queued_age_seconds"] is None
+            assert empty["outbox"] == {"unpublished": 0, "ready": 0}
+
+            first = await repo.accept(payload("stats-1"))
+            await repo.accept(payload("stats-2"))
+            queued = await repo.operational_stats()
+            assert queued["events"]["queued"] == 2
+            assert queued["outbox"] == {"unpublished": 2, "ready": 2}
+            assert queued["oldest_queued_age_seconds"] >= 0
+
+            await repo.begin_attempt(first["id"])
+
+            async with repo.engine.begin() as conn:
+                await conn.execute(
+                    update(EmailEvent)
+                    .where(EmailEvent.id == first["id"])
+                    .values(heartbeat_at=text("now() - interval '2 minutes'"))
+                )
+                await conn.execute(
+                    update(EmailOutbox)
+                    .where(EmailOutbox.event_id == first["id"])
+                    .values(lease_until=text("now() + interval '1 minute'"))
+                )
+
+            counts = await repo.operational_stats()
+            assert counts["events"]["processing"] == 1
+            assert counts["events"]["queued"] == 1
+            assert counts["outbox"] == {"unpublished": 2, "ready": 1}
+            assert counts["stale_candidates"] == 1
+            assert "customer@example.com" not in str(counts)
+            assert "original" not in str(counts)
+
+    asyncio.run(run())
+
+
 def test_stale_execution_token_cannot_write_or_claim(database, monkeypatch):
     async def run():
         async with repository(database, monkeypatch) as repo:

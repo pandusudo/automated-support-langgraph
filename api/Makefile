@@ -68,8 +68,8 @@ dispatch-once: ## Publish one batch of email outbox entries to Redis (no worker)
 	$(UV) run --locked python -m jobs.dispatcher --once
 
 .PHONY: worker dispatcher
-worker: ## Run one Celery prefork slot for inbound email
-	$(UV) run --locked celery -A jobs.tasks:app worker --pool=prefork --concurrency=1 --queues=inbound_email --loglevel=INFO
+worker: ## Run Celery prefork slots (CELERY_WORKER_CONCURRENCY defaults to 4)
+	$(UV) run --locked celery -A jobs.tasks:app worker --pool=prefork --queues=inbound_email --loglevel=INFO
 
 dispatcher: ## Continuously publish committed outbox entries
 	$(UV) run --locked python -m jobs.dispatcher --loop
@@ -80,3 +80,7 @@ recover-once: ## Inspect stale jobs and requeue safely once
 
 reconciler: ## Recover stale jobs every minute without invoking graph nodes
 	$(UV) run --locked python -m jobs.recovery recover --loop
+
+.PHONY: email-stats
+email-stats: ## Show durable email backlog and recovery counts (no email content)
+	$(UV) run --locked python -m jobs.recovery stats

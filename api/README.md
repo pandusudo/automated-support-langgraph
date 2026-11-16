@@ -98,7 +98,7 @@ and close do not require a model.
 
 The review decision still supports writing an entire reply using `edit`.
 All resumes now require interrupt_id; the legacy review endpoint returns 410. Tickets already finalized as manual handoff
-under Phase 1 are not automatically reopened by this release.
+by older versions are not automatically reopened.
 
 Deliveries use an atomic unique claim keyed by ticket UUID and SHA256(body).
 Successful deliveries are skipped on replay. SMTP cannot participate in the DB
@@ -358,17 +358,20 @@ Manual checks with Postman and MailHog:
 The synchronous graph mode remains available for offline tools and regression
 fixtures. API startup explicitly selects the async mode and async repositories.
 
-### Phase 2: durable email webhook and Redis outbox
+## Inbound email processing
 
-The generic webhook accepts email from a trusted adapter. It does not execute the
-LangGraph workflow yet. There is no email worker in this phase; events remain
-queued even after their message reaches Redis. Do not start a Celery worker
-until the processing task is implemented in phase 3.
+The generic webhook accepts email from a trusted adapter, stores it durably, and
+returns without waiting for graph execution. A dispatcher publishes jobs to Redis;
+Celery workers execute the graph. The adapter must forward only inbound messages
+and avoid feeding application replies back into the webhook.
+
+### Webhook contract
 
 Set EMAIL_WEBHOOK_TOKEN in api/.env to a long random value. Blank configuration
-disables these endpoints with 503. Both endpoints require Authorization: Bearer
-followed by that token. Use HTTPS outside local development. The adapter must
-forward only inbound messages and avoid feeding application replies back in.
+disables the endpoints with 503. POST /webhooks/email and
+GET /webhooks/email/{event_id} require Authorization: Bearer followed by that token.
+Use HTTPS outside local development. Ticket and document routes currently lack
+application authentication.
 
 POST /webhooks/email accepts:
 
@@ -381,162 +384,163 @@ POST /webhooks/email accepts:
 }
 ```
 
-The response is 202 with event_id, ticket_id, status=queued and status_url.
-GET the status_url with the same authorization header to inspect progress.
-The URL is relative to the API. Each event reserves a ticket_id; the ticket row
-and graph are created by the future worker, not by the webhook.
+The response is 202 with event_id, ticket_id, status, and a relative status_url.
+Each event reserves a ticket_id; the worker creates the ticket row and graph.
+Poll status_url with the same token. Status can already have advanced by the time
+an existing event is returned. Supported statuses are queued, processing,
+pending_review, completed, failed, and needs_reconciliation.
 
 Event IDs are 1–200 ASCII letters, digits, dots, underscores, colons or hyphens,
 starting with a letter or digit. Body must contain non-whitespace text; subject
 may be empty and is limited to 1000 characters. Unknown JSON fields are rejected.
 Requests are limited to 1 MiB, including chunked requests. Repeating a validated
 payload returns the same identity without another outbox entry; changing its
-payload while reusing the ID returns 409. Other errors: 401 invalid authorization,
-404 unknown event, 413 oversized body, 422 invalid JSON/schema. No body email,
-credential, payload hash, or internal exception is returned by the status API.
+payload while reusing the ID returns 409. Other errors include 401 invalid
+credentials, 404 unknown event, 413 oversized body, and 422 invalid input. Status
+responses exclude email contents, credentials, payload hashes, and internal errors.
 
-Storage and publication are intentionally separate:
+### Dispatcher, broker, and worker
 
-1. PostgreSQL commits the email event and outbox entry in one transaction.
-2. The API returns 202. Redis being unavailable does not prevent acceptance.
-3. The dispatcher claims a 30-second lease, publishes the event's internal ID
-   to the inbound_email queue, then records publication in PostgreSQL.
-4. Failed publication becomes eligible again after 30 seconds. An abandoned
-   lease becomes eligible after expiration. A batch publishes at most 20 entries.
+PostgreSQL commits email_event and email_outbox in one transaction. Redis being
+unavailable does not prevent webhook acceptance. The dispatcher polls every two
+seconds, claims a 30-second outbox lease, publishes the internal event ID to the
+inbound_email queue, and records publication. Failed publication becomes eligible
+again after 30 seconds; abandoned leases expire. Batches default to 20 entries.
 
-Run make dispatch-once (or python -m jobs.dispatcher --once --limit 20) after
-starting Redis. Run it again after the retry delay if Redis was unavailable.
-This is a one-shot publisher, not a worker or an automatic polling daemon.
-The task name reserved for phase 3 is jobs.process_email; JSON kwargs contain only
-the internal event ID. A fixed task ID aids tracing but does not deduplicate
-Celery execution. A crash after publish and before recording success may publish
-twice; phase 3 must enforce per-ticket locking and checkpoint-based recovery.
+The Celery task is jobs.process_email, with JSON kwargs containing only the
+internal event ID. Task IDs support tracing, not deduplication. Publishing can
+happen twice after a crash, so workers inspect checkpoints and use ticket locks
+and delivery claims before proceeding.
 
-Local Redis setup from the repository root:
+Workers default to four prefork slots with prefetch one per slot. Configure
+CELERY_WORKER_CONCURRENCY (1–32) to change capacity; an explicit Celery CLI
+--concurrency flag takes precedence. Each task creates and closes its own event
+loop, repository engine, and checkpoint pool. Resources are never shared across
+forks or closed event loops.
 
-```bash
-docker compose up -d redis
-```
+WORKER_DB_POOL_SIZE defaults to 2 (range 2–10), with zero overflow.
+WORKER_CHECKPOINT_POOL_SIZE defaults to 2 (range 1–10). Pool acquisition timeouts
+are ten seconds. Reserve approximately 24 PostgreSQL connections for a four-slot
+worker with these defaults, including dedicated ticket locks and retained schema
+check connections. API, dispatcher, reconciler, and maintenance need additional
+headroom. This is not a global connection cap. More worker instances multiply
+resource use; model and SMTP limits also constrain throughput. There is no
+distributed provider quota limiter.
 
-Redis is exposed at localhost:6380 by default because 6379 may already be used.
-Override REDIS_PORT in the Compose environment if needed, and match the port in
-CELERY_BROKER_URL for host-run commands. API containers use redis://redis:6379/0.
-API startup does not depend on Redis availability. Redis uses a named volume,
-AOF every second and noeviction; this is not a zero-data-loss guarantee.
+A worker uses the same PostgreSQL ticket lock as HTTP resume. It includes subject
+and body in ticket content and preserves ticket_id as the graph thread_id.
+Existing interrupts become pending_review; completed workflows are not replayed.
+Unfinished workflows continue from checkpoints. A duplicate while the ticket is
+locked returns busy without starting another graph. Human review releases the
+worker slot; pending/resume endpoints continue the workflow on the API. Successful
+resumes synchronize event status.
 
-Apply the additive 0002_email_outbox revision with make migrate before starting
-the updated API. The migration adds tables and indexes without modifying existing
-application rows. The runtime schema check now expects this revision. Docker dev
-images include Alembic files; rebuild the image after dependency changes.
-If your local DATABASE_URL targets a different PostgreSQL installation than the
-Compose database, correct the connection target before running migrations.
+### Local operation
 
-Manual test checklist (Postman):
+Configure EMAIL_WEBHOOK_TOKEN, OPENAI_API_KEY, and local SMTP in api/.env.
+SMTP must be reachable from the worker container; localhost inside Docker refers
+to that container. The existing Compose override uses host.docker.internal for
+host-run MailHog. MailHog must be started separately. Use its UI at
+http://localhost:8025 to inspect test deliveries.
 
-- Stop Redis; submit an event and verify 202 and queued status.
-- Repeat the same request; ticket_id stays the same. Change body with the same
-  event_id; expect 409. Without authorization expect 401.
-- Restart API; GET status still returns the persisted event.
-- Start Redis and run make dispatch-once; expect Published: 1; failed: 0.
-- Inspect the dedicated queue using docker compose exec redis redis-cli LLEN
-  inbound_email. The event still reports queued, and MailHog remains unchanged.
-- Repeat dispatch-once; it must not publish the completed outbox entry again.
+Apply make migrate explicitly before starting an updated runtime. The required
+schema revision is 0003_email_recovery; startup validates it and does not migrate.
+See [migration procedures](migrations/README.md) for existing installations.
 
-Integration tests use TEST_DATABASE_URL and temporary schemas. PostgreSQL must
-have pgvector installed in public before running the suite. Optional real Redis
-publication tests use TEST_REDIS_URL and uniquely named disposable queues.
-
-For a Docker-run API, rebuild its image after installing Celery. From api/:
+From api/:
 
 ```bash
-docker compose -f ../docker-compose.yml build api
-docker compose -f ../docker-compose.yml up -d --no-deps api
-docker compose -f ../docker-compose.yml run --rm --no-deps api python -m jobs.dispatcher --once
+docker compose -f ../docker-compose.yml up -d db redis
+docker compose -f ../docker-compose.yml up -d --build dispatcher worker reconciler
+make run
 ```
 
-The last command uses the container DATABASE_URL and Redis service address.
-It publishes messages only; it does not start an email-processing worker.
+These commands use the host API. Start the Compose api service instead if running
+API entirely in Docker; do not bind two APIs to the same port. A running worker
+consumes the existing backlog and may call paid models or send emails. Use
+SIGTERM/warm shutdown and preserve volumes when updating services.
 
-### Phase 3: serial email worker
+For host-run background processes, run make dispatcher, make worker, and
+make reconciler in separate terminals. make dispatch-once publishes one batch;
+make recover-once inspects one recovery batch.
 
-Phase 3 now registers jobs.process_email and adds continuous dispatcher and worker
-services. The phase 2 instructions about having no worker apply only when the
-worker is stopped. A running worker consumes the existing inbound_email backlog.
-No new database migration is required beyond 0002_email_outbox.
+Redis is exposed at localhost:6380 by default. Set REDIS_PORT in the Compose
+environment and match CELERY_BROKER_URL for host commands when overriding it.
+Containers use redis://redis:6379/0. Redis uses a named volume, AOF every second,
+and noeviction; persistence is not a zero-data-loss guarantee.
 
-The Celery worker uses prefork with concurrency=1 and prefetch=1. Each task creates
-its own asyncio event loop, database engine and checkpoint pool, closes them,
-and returns. They are never inherited from the API or reused across closed loops.
-The API remains responsive because graph execution occurs in a separate process.
+### Retry and delivery reconciliation
 
-A worker uses the same PostgreSQL ticket lock as the resume API. It starts with
-the reserved ticket_id, includes subject and body in the ticket content, and
-checks checkpoints before invoking the graph. Existing interrupts become
-pending_review; finished graphs become completed without being invoked again.
-Failed graph checkpoints are continued with input None, not the original input.
-Human review releases the Celery slot; use the existing pending/resume endpoints.
-Successful resumes update the corresponding email event status. Terminal graph
-failures become failed; uncertain delivery claims become needs_reconciliation.
-Completed/failed/reconciliation events are not automatically restarted by a
-duplicate message. Automatic failure recovery and retry tooling remain phase 4.
-A busy ticket is deferred briefly using bounded Celery retry, rather than running
-another graph concurrently. Celery uses late acknowledgements; this alone does
-not guarantee recovery from killed processes or exactly-once delivery.
+Graph attempts are persisted in PostgreSQL, capped at three automatic attempts,
+and retried through the outbox after 30/120 seconds for recognized transient
+failures. Query rewrites, model-node retries, and reviewer-requested regeneration
+have separate purposes and limits.
 
-Commands from api/ for a host-run setup with working DATABASE_URL, broker, and SMTP:
+Heartbeat updates run every 15 seconds. The reconciler checks every 60 seconds
+for stale processing events (60 seconds without liveness) and published queued
+events older than 20 minutes. It must acquire the ticket lock and inspect
+checkpoints and delivery claims before requeueing or updating status. Execution
+tokens reject stale worker writes. Graph execution has a 500-second deadline;
+Celery soft/hard limits are 540/600 seconds and broker visibility is 900 seconds.
+
+Delivery claims are persisted before SMTP. If SMTP acceptance is uncertain,
+needs_reconciliation blocks automatic resend. Check MailHog/provider records,
+record an explicit delivery decision, and request retry separately. Never infer
+not-sent merely from a missing success log. SMTP delivery is not exactly once.
+
+Commands use the public webhook event ID; DELIVERY_KEY comes from inspect:
 
 ```bash
-make dispatcher
-make worker
+uv run --locked python -m jobs.recovery inspect EVENT_ID
+uv run --locked python -m jobs.recovery reconcile EVENT_ID --delivery-key DELIVERY_KEY --decision sent --note "Confirmed in provider records"
+uv run --locked python -m jobs.recovery reconcile EVENT_ID --delivery-key DELIVERY_KEY --decision not-sent --note "Verified no delivery occurred"
+uv run --locked python -m jobs.recovery retry EVENT_ID --note "Corrected configuration and checked delivery"
 ```
 
-The dispatcher polls every two seconds, publishes in short batches, and handles
-SIGTERM/SIGINT between batches. Worker SIGTERM requests warm shutdown. Avoid
-force-killing it; recovery from abrupt shutdown is completed in phase 4.
+Choose one reconciliation decision based on evidence; do not run both examples.
+Reconciliation alone sends nothing. Exhausted attempts require explicit
+--reset-attempts on retry. Retry and reconciliation decisions are audited.
+Notes must contain 1–500 characters without secrets or email contents. Recovery
+operations currently use the CLI; there is no admin recovery API or dashboard.
 
-For Docker, first set EMAIL_WEBHOOK_TOKEN, OPENAI_API_KEY and SMTP values in
-api/.env. SMTP_HOST must be reachable from the worker container; localhost refers
-to that container, not your host or another MailHog container. Use a test inbox.
-Rebuild and start the new services from api/:
+### Monitoring
 
-```bash
-docker compose -f ../docker-compose.yml build api dispatcher worker
-docker compose -f ../docker-compose.yml up -d redis
-docker compose -f ../docker-compose.yml up -d --no-deps api dispatcher worker
-docker compose -f ../docker-compose.yml logs -f dispatcher worker
-```
+make email-stats prints durable event counts, oldest queued age, unpublished/ready
+outbox counts, and stale candidates. It performs no graph execution or send.
+Ready outbox rows are due without an active lease; unpublished also includes
+scheduled retries and leased rows. Oldest queued age starts at original event
+creation, including retry waiting. These live database counts can change between
+queries; they are not Redis queue depth or historical latency metrics.
 
-The PostgreSQL container must already be healthy with the phase 2 migration.
-These commands avoid recreating the existing database service.
+Worker INFO logs include task/internal-event IDs, PID, status, and duration_ms.
+Graph logs add ticket_id and persisted attempt number. Task duration includes
+resource setup; graph duration is per invocation, not total waiting across reviews
+and retries. A killed process may not emit a finish log. Inspect maps the public
+event ID to the internal ID and ticket_id.
 
-Manual phase 3 checks:
+### Manual checks
 
-1. Stop worker and dispatcher using docker compose stop worker dispatcher, then
-   POST a new authenticated email webhook. Expect 202 and queued status.
-2. Start dispatcher and worker. Poll the returned status_url. Expect processing,
-   then pending_review, completed, or a visible failed/reconciliation status.
-   Processing can be too brief to observe between polls.
-3. For pending_review, GET /tickets/{ticket_id}/pending, then POST
-   /tickets/{ticket_id}/resume using its current kind and interrupt_id.
-   A normal draft review approval uses review.decision=approve; the other
-   interrupt kinds use their documented decision schemas. Status should become
-   completed or pending_review again if another human step is required.
-4. Enqueue another email while the first waits for review. The next email must
-   progress without waiting for a human decision on the first.
-5. Restart only api while worker is processing; the worker is a separate service
-   and continues. Recheck status after API is ready again.
-6. Repeat the original webhook payload. It returns the same identity and does not
-   enqueue another job. Successful delivery appears in MailHog, never a real inbox
-   when configured for testing.
+1. Submit three authenticated webhooks close together with distinct event IDs.
+   Expect 202 responses with separate ticket IDs and status URLs. Different
+   tickets can execute simultaneously on different worker PIDs; fast processing
+   may finish between polls.
+2. Repeat an identical webhook. Expect the same identity and no additional send.
+   Change its body with the same ID and expect 409; omit the token and expect 401.
+3. If a ticket pauses, use GET pending and POST resume with its current kind and
+   interrupt_id. Other tickets continue while it waits for a reviewer.
+4. Inspect MailHog and make email-stats. Outcome depends on scope/risk decisions:
+   out-of-scope workflows complete without SMTP, safe drafts may auto-send, and
+   review cases pause. Webhook acceptance does not promise a classification.
+5. Follow worker logs and restart the worker after code/configuration changes;
+   Celery does not reload them automatically.
 
-Live model classifications are not deterministic test fixtures: a ticket can
-finish out-of-scope, pause for scope review, pause for draft review, or auto-send.
-A webhook acceptance response does not promise any particular classification.
-For deterministic CI, tests/worker_fixture.py replaces LLM and SMTP calls while
-using a real Celery prefork worker, Redis, and PostgreSQL checkpoints. Enable
-RUN_CELERY_INTEGRATION=1 with isolated TEST_DATABASE_URL and TEST_REDIS_URL.
+Automated tests replace model and SMTP calls. PostgreSQL tests require an isolated
+TEST_DATABASE_URL with pgvector; broker tests use TEST_REDIS_URL and unique queues.
+Set RUN_CELERY_INTEGRATION=1 for real worker overlap, crash/recovery, and resume
+checks. Never point test/fault fixtures at application data.
 
 ### Diagnosing worker graph failures
+
 
 Follow worker output with docker compose logs -f --tail=200 worker (use
 -f ../docker-compose.yml when running from api/). Restart the worker after source
@@ -556,22 +560,3 @@ request headers, prompts, email contents, SQL parameters, and traceback locals.
 Unknown failures may need additional targeted, redacted diagnostics; do not enable
 raw payload logging to investigate them. Logs are diagnostic only and do not
 change retry, delivery reconciliation, or event status behavior.
-
-### Phase 4: bounded retry and recovery
-
-Phase 4 supersedes the phase 3 limitations about missing recovery. Worker graph
-attempts are persisted in PostgreSQL, capped at three, and retried through the
-outbox after 30/120 seconds for recognized transient failures. Heartbeats,
-execution tokens, task timeouts, and a periodic reconciler recover stale work
-and old queued publications while preserving ticket locks and checkpoints.
-Uncertain SMTP results still require an explicit audited operator decision.
-
-Use make reconciler or the reconciler Compose service; make recover-once runs a
-single recovery batch. Inspection, manual retry, and delivery reconciliation are
-available through python -m jobs.recovery. See [email recovery operations](docs/email-recovery.md)
-for upgrade instructions, safety limits, command examples, and the isolated
-crash-injection test harness. Never enable fault injection against live jobs.
-
-Apply Alembic revision 0003_email_recovery before restarting the updated services.
-It adds recovery fields and email_recovery_action without deleting existing data.
-Worker concurrency remains one; four-slot workers and capacity tuning are phase 5.
