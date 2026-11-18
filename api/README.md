@@ -224,12 +224,42 @@ rejection. No database migration is needed for these checkpoint/outcome JSON fie
 Assessment also records a `triage` object with an action, reason code, and detail.
 Deterministic rules match English phrases. Model triage can flag messages in
 other languages.
-Routine tickets proceed to retrieval. Sensitive requests, suspected security
-or technical issues, and missing customer information use the current staff
-review flow. If scope is uncertain, or a sensitive or security ticket is
-classified out of scope, the scope review includes the triage decision before
-staff can confirm or close it. These decisions identify candidates for
-investigation or clarification. Staff review remains the next step.
+Routine tickets proceed to retrieval. Sensitive requests and tickets missing
+customer information use staff review. In-scope suspected technical issues and
+security reports open an investigation. If scope is uncertain, or a sensitive or
+security ticket is classified out of scope, staff first decide scope.
+
+### Investigation queue
+
+An escalated ticket creates one durable case. Technical cases enter `support`;
+security reports enter `security`. For a technical case created through the email
+webhook, the worker sends one acknowledgment with the ticket ID after the case and
+outcome are saved. Security cases and tickets created through `POST /tickets`
+skip the acknowledgment. The webhook reports `completed` when processing ends.
+An ambiguous SMTP result reports `needs_reconciliation` while the case remains
+available to operators. The ticket retains the outcome `escalated`.
+
+With local MailHog configured, send an email webhook for an in-scope technical
+failure. Match the ticket ID in MailHog to the webhook response and the open case.
+Repeat the same webhook event ID and payload to check that only one acknowledgment
+was delivered. Staff can claim and close the case through the CLI below.
+
+Apply `make migrate` before starting the updated API and worker. Run these
+commands from `api/` against the same database as the worker:
+
+```bash
+export PYTHONPATH=src
+uv run --locked python -m jobs.investigations list
+uv run --locked python -m jobs.investigations list --destination security
+uv run --locked python -m jobs.investigations show <ticket-id>
+uv run --locked python -m jobs.investigations claim <ticket-id> --operator alice
+uv run --locked python -m jobs.investigations close <ticket-id> --operator alice --reason "Investigation complete"
+```
+
+Only the assigned operator can close a case. Add `--engineering` to `claim`
+to move a support case into engineering while claiming it. `show` includes
+customer excerpts and open questions. `list` returns metadata and can filter
+by status, including `--status closed`. Queue operations do not send mail.
 
 ## Prompt contracts
 
@@ -457,7 +487,7 @@ host-run MailHog. MailHog must be started separately. Use its UI at
 http://localhost:8025 to inspect test deliveries.
 
 Apply make migrate explicitly before starting an updated runtime. The required
-schema revision is 0003_email_recovery; startup validates it and does not migrate.
+schema revision is 0004_investigation_queue; startup validates it and does not migrate.
 See [migration procedures](migrations/README.md) for existing installations.
 
 From api/:

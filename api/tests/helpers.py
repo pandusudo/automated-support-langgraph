@@ -6,6 +6,7 @@ class FakeTicketRepository:
         self.deliveries = {}
         self.outcomes = {}
         self.handoffs = []
+        self.investigations = {}
 
     def create(self, ticket):
         pass
@@ -26,6 +27,9 @@ class FakeTicketRepository:
 
     def handoff(self, ticket_id, reason):
         self.handoffs.append(reason)
+
+    def open_investigation(self, ticket_id, investigation):
+        self.investigations.setdefault(ticket_id, investigation)
 
     def finalize(self, ticket_id, details):
         self.outcomes[ticket_id] = details

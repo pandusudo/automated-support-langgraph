@@ -21,6 +21,7 @@ def checkpoint_status(snapshot) -> str:
         "auto_resolved",
         "out_of_scope",
         "closed",
+        "escalated",
     ):
         return "completed"
 

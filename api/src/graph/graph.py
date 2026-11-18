@@ -9,7 +9,7 @@ from openai import (
 )
 
 from graph.contracts.state import TicketState
-from graph.nodes import admin
+from graph.nodes import admin, investigation
 from graph.nodes.assessment import (
     assess_ticket,
     create_ticket,
@@ -110,6 +110,50 @@ def build_graph(
     async def ahandoff(state, config: RunnableConfig):
         return await handling.amanual_handoff(state, execution_repository(config))
 
+    def open_investigation(state: TicketState) -> TicketState:
+        case = investigation.prepare_case(state)
+        ticket_repository.open_investigation(state["ticket"].ticket_id, case)
+
+        return {"status": "escalated", "outcome": "escalated"}
+
+    async def aopen_investigation(
+        state: TicketState, config: RunnableConfig
+    ) -> TicketState:
+        case = await investigation.aprepare_case(state, config=config)
+        await execution_repository(config).open_investigation(
+            state["ticket"].ticket_id, case
+        )
+
+        update: TicketState = {"status": "escalated", "outcome": "escalated"}
+
+        if case.destination == "support" and config["configurable"].get(
+            "email_run_token"
+        ):
+            update["investigation_acknowledgment_body"] = (
+                investigation.acknowledgment_body(case.ticket_id)
+            )
+
+        return update
+
+    async def send_investigation_acknowledgment(
+        state: TicketState, config: RunnableConfig
+    ) -> TicketState:
+        body = state.get("investigation_acknowledgment_body")
+
+        if not body or not config["configurable"].get("email_run_token"):
+            raise RuntimeError("Investigation acknowledgment requires email execution")
+
+        ticket = state["ticket"]
+        await handling.adeliver_email(
+            ticket,
+            execution_repository(config),
+            sender,
+            key=f"{ticket.ticket_id}:investigation_ack",
+            body=body,
+        )
+
+        return {"investigation_acknowledgment_body": None}
+
     async def afinalize(state, config: RunnableConfig):
         return await handling.afinalize(state, execution_repository(config))
 
@@ -125,6 +169,9 @@ def build_graph(
         retry_policy=llm_retry_policy(),
     )
     builder.add_node("out_of_scope_response", out_of_scope_response)
+    builder.add_node(
+        "open_investigation", aopen_investigation if async_mode else open_investigation
+    )
     builder.add_node(
         "rewrite_query",
         arewrite_query if async_mode else rewrite_query,
@@ -186,6 +233,7 @@ def build_graph(
             "score_relevance": "score_relevance",
             "out_of_scope_response": "out_of_scope_response",
             "prepare_review": "prepare_review",
+            "open_investigation": "open_investigation",
         },
     )
 
@@ -200,10 +248,12 @@ def build_graph(
             "score_relevance": "score_relevance",
             "scope_review_checkpoint": "prepare_scope_review",
             "prepare_review": "prepare_review",
+            "open_investigation": "open_investigation",
         },
     )
 
     builder.add_edge("out_of_scope_response", "finalize")
+    builder.add_edge("open_investigation", "finalize")
 
     builder.add_conditional_edges(
         "rewrite_query",
@@ -261,6 +311,21 @@ def build_graph(
         },
     )
     builder.add_edge("prepare_admin_revision", "draft_from_instruction")
-    builder.add_edge("finalize", END)
+    if async_mode:
+        builder.add_node(
+            "send_investigation_acknowledgment", send_investigation_acknowledgment
+        )
+        builder.add_conditional_edges(
+            "finalize",
+            lambda state: (
+                "send_investigation_acknowledgment"
+                if state.get("investigation_acknowledgment_body")
+                else END
+            ),
+            ["send_investigation_acknowledgment", END],
+        )
+        builder.add_edge("send_investigation_acknowledgment", END)
+    else:
+        builder.add_edge("finalize", END)
 
     return builder.compile(checkpointer=checkpointer)

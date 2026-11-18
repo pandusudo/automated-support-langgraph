@@ -1,9 +1,11 @@
 import hashlib
 import re
 import time
+from collections.abc import Callable
 from difflib import SequenceMatcher
 
 from config.settings import settings
+from graph.contracts.state import Ticket
 from utils.delivery import run_sender
 
 
@@ -210,14 +212,9 @@ async def asend_email(state, ticket_repository, sender):
     else:
         body = state.get("edited_body") or state.get("draft_response") or ""
 
-    validate_email_body(body)
-
     ticket = state["ticket"]
     key = ticket.ticket_id + ":" + hashlib.sha256(body.encode()).hexdigest()
-
-    if await ticket_repository.claim(key, ticket.ticket_id, body):
-        await run_sender(sender, ticket.email, body)
-        await ticket_repository.delivered(key)
+    await adeliver_email(ticket, ticket_repository, sender, key=key, body=body)
 
     reviewed = state.get("review_decision") in ("approve", "edit")
     outcome = "auto_sent"
@@ -240,6 +237,21 @@ async def asend_email(state, ticket_repository, sender):
         "outcome": outcome,
         "status": "resolved" if mode or reviewed else "auto_resolved",
     }
+
+
+async def adeliver_email(
+    ticket: Ticket,
+    ticket_repository,
+    sender: Callable[[str, str], None],
+    *,
+    key: str,
+    body: str,
+) -> None:
+    validate_email_body(body)
+
+    if await ticket_repository.claim(key, ticket.ticket_id, body):
+        await run_sender(sender, ticket.email, body)
+        await ticket_repository.delivered(key)
 
 
 async def amanual_handoff(state, ticket_repository):

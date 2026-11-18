@@ -50,6 +50,7 @@ class TicketState(TypedDict, total=False):
             "manual_sent",
             "closed_no_reply",
             "out_of_scope",
+            "escalated",
         ]
         | None
     )
@@ -77,6 +78,7 @@ class TicketState(TypedDict, total=False):
     scope_review_reason: str
     scope_review_wait_seconds: float
     triage: TriageDecision
+    investigation_acknowledgment_body: str | None
 
     draft_issue: Literal["empty", "non_text", "unresolved_todo"] | None
     rewrite_issue: Literal["empty", "non_text", "duplicate"] | None

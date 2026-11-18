@@ -47,7 +47,11 @@ async def response(
         return {**value, **value["payload"]}
 
     return {
-        **{k: v for k, v in result.items() if not k.startswith("__")},
+        **{
+            key: value
+            for key, value in result.items()
+            if not key.startswith("__") and key != "investigation_acknowledgment_body"
+        },
         "thread_id": ticket_id,
     }
 

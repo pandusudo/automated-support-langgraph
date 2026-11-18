@@ -130,6 +130,12 @@ def route_after_assess(state: TicketState) -> str:
 def route_in_scope(state: TicketState) -> str:
     triage = state.get("triage")
 
+    if triage and triage["action"] in (
+        "investigation_candidate",
+        "security_investigation_candidate",
+    ):
+        return "open_investigation"
+
     if triage and triage["action"] != "evaluate_knowledge":
         return "prepare_review"
 

@@ -10,8 +10,10 @@ from sqlmodel import Session, select
 
 from config.db import engine
 from graph.contracts.state import Ticket as WorkflowTicket
+from models.investigations import InvestigationCase
 from models.outcomes import Delivery, TicketOutcome
 from models.tickets import Ticket
+from repositories.investigations import InvestigationRepository
 
 
 class TicketRepository:
@@ -47,6 +49,15 @@ class TicketRepository:
                     )
                 )
                 session.commit()
+
+    def open_investigation(
+        self, ticket_id: str, investigation: InvestigationCase
+    ) -> None:
+        if investigation.ticket_id != ticket_id:
+            raise ValueError("Investigation ticket ID mismatch")
+
+        with self._session() as session:
+            InvestigationRepository(session).open(investigation)
 
     def handoff(self, ticket_id: str, reason: str) -> None:
         with self._session() as session:

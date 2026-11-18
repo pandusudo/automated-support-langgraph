@@ -5,6 +5,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from sqlmodel import Session, select
 
 from config.settings import settings
+from models.investigations import InvestigationCase
 from repositories.documents import DocumentRepository
 from repositories.tickets import TicketRepository
 
@@ -78,6 +79,11 @@ class AsyncTicketRepository(AsyncRepository):
 
     async def handoff(self, ticket_id, reason):
         return await self.call("handoff", ticket_id, reason)
+
+    async def open_investigation(
+        self, ticket_id: str, investigation: InvestigationCase
+    ) -> None:
+        await self.call("open_investigation", ticket_id, investigation)
 
     async def claim(self, key, ticket_id, body):
         return await self.call("claim", key, ticket_id, body)

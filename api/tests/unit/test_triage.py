@@ -8,7 +8,7 @@ from langgraph.types import Command
 
 from graph import graph as graph_module
 from graph.contracts.state import Ticket
-from graph.nodes import assessment, triage
+from graph.nodes import assessment, investigation, triage
 
 
 def model_response(scope, reason, detail):
@@ -110,6 +110,9 @@ def test_triage_routes_through_existing_review(
         scope, suggestion, detail
     )
     monkeypatch.setattr(assessment, "ChatOpenAI", lambda **kwargs: model)
+    extraction = Mock()
+    extraction.invoke.return_value = {"parsed": None}
+    monkeypatch.setattr(investigation, "extraction_model", lambda: extraction)
     retrieve = Mock(
         return_value={"evidence_status": "sufficient", "relevance_score": 100}
     )
@@ -123,11 +126,11 @@ def test_triage_routes_through_existing_review(
 
     result = graph.invoke({"content": content, "email": "a@example.com"}, config)
 
-    interrupt = result["__interrupt__"][0]
-    assert interrupt.value["triage"]["action"] == action
-    assert interrupt.value["triage"]["reason_code"] == reason
+    assert result["triage"]["action"] == action
+    assert result["triage"]["reason_code"] == reason
 
     if scope != "in_scope":
+        interrupt = result["__interrupt__"][0]
         assert interrupt.value["kind"] == "scope_review"
         result = graph.invoke(
             Command(
@@ -135,8 +138,22 @@ def test_triage_routes_through_existing_review(
             ),
             config,
         )
-        interrupt = result["__interrupt__"][0]
 
+    if action in ("investigation_candidate", "security_investigation_candidate"):
+        assert "__interrupt__" not in result
+        assert result["status"] == "escalated"
+        case = repository.investigations["triaged-ticket"]
+        assert case.destination == (
+            "security" if reason == "security_report" else "support"
+        )
+        assert case.summary["reported_issue"] == content
+        retrieve.assert_not_called()
+        draft.assert_not_called()
+        sender.assert_not_called()
+
+        return
+
+    interrupt = result["__interrupt__"][0]
     assert interrupt.value["kind"] == "review"
     assert interrupt.value["triage"]["action"] == action
     assert interrupt.value["triage"]["reason_code"] == reason
