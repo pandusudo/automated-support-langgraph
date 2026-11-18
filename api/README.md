@@ -215,8 +215,8 @@ and reason code. Uncertain tickets pause before retrieval at `kind=scope_review`
 {"interrupt_id":"<id-from-pending>","kind":"scope_review","review":{"decision":"in_scope","reason":"Related to our payout service."}}
 ```
 
-Use `out_of_scope` to finish without sending. Confirming in-scope resumes the normal
-retrieval/risk-gate flow and may auto-send; it is not draft approval. The original
+Use `out_of_scope` to finish without sending. Confirming in-scope resumes retrieval.
+Drafts produced from a structured evidence assessment require separate review. The original
 assessment and operator decision are recorded separately. Existing boolean-only
 checkpoints retain routing; missing scope routes to confirmation rather than
 rejection. No database migration is needed for these checkpoint/outcome JSON fields.
@@ -224,9 +224,13 @@ rejection. No database migration is needed for these checkpoint/outcome JSON fie
 ## Prompt contracts
 
 Relevance, query rewrite, and email generation prompts live in `graph/prompts.py`.
-Empty retrieval returns relevance 0 without scoring with an LLM. Relevance is an
-answer-coverage score, not a calibrated confidence probability; the existing
-threshold 50 and urgency threshold 80 are unchanged and await evaluation.
+Empty retrieval skips model scoring. New assessments report `evidence_status` and
+`relevance_reasoning` in the review payload. Sufficient evidence requires citations
+from the retrieved chunks and produces a draft for review. Empty or partial
+evidence can trigger up to two query rewrites. Conflicting evidence or invalid
+assessments go straight to review without a draft. The relevance score remains
+available for context. Existing checkpoints without an evidence status retain
+their previous routing.
 Rewrite outputs must be nonempty text and distinct from attempted queries;
 invalid outputs raise validation errors rather than silently repeating retrieval.
 Generated email bodies must be nonempty text, use the customer's language, and
@@ -245,9 +249,8 @@ response. Fetch a new pending response after every regeneration or AI revision.
 Invalid automatic drafts route to review before sending, including empty/non-text
 outputs and TODO placeholders. Invalid rewrites immediately route to review without
 repeating retrieval; one rewrite attempt is counted and the last knowledge retained.
-Provider failures remain errors governed by transient retry policy. Urgency now has
-explicit severity bands; relevance and urgency thresholds remain unchanged and
-are not empirically calibrated.
+Provider failures remain errors governed by transient retry policy. Urgency uses
+explicit severity bands for review context.
 
 ### HTTP response contracts
 
@@ -529,8 +532,9 @@ event ID to the internal ID and ticket_id.
 3. If a ticket pauses, use GET pending and POST resume with its current kind and
    interrupt_id. Other tickets continue while it waits for a reviewer.
 4. Inspect MailHog and make email-stats. Outcome depends on scope/risk decisions:
-   out-of-scope workflows complete without SMTP, safe drafts may auto-send, and
-   review cases pause. Webhook acceptance does not promise a classification.
+   out-of-scope workflows complete without SMTP. New evidence assessments
+   pause for review before shipping a response. Webhook acceptance does not
+   promise a classification.
 5. Follow worker logs and restart the worker after code/configuration changes;
    Celery does not reload them automatically.
 

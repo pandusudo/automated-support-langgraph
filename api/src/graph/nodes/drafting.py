@@ -15,11 +15,13 @@ URGENCY_ESCALATION_THRESHOLD = 80
 def assess_risk_gate(state: TicketState) -> str:
     """After drafting, decide whether to auto-send or require human review.
 
-    Auto-sends only when confident about the answer AND the ticket is not
-    urgent enough to escalate. Anything else — low confidence or high
-    urgency — goes to a human after the draft is generated.
+    Structured evidence assessments require review during evaluation.
+    Legacy checkpoints keep the existing score and urgency gate.
     """
     from graph.nodes.handling import validate_email_body
+
+    if state.get("evidence_status") is not None:
+        return "human_review_checkpoint"
 
     try:
         validate_email_body(state.get("draft_response"))

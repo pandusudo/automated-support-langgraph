@@ -12,6 +12,9 @@ class Ticket(BaseModel):
     email: str
 
 
+EvidenceStatus = Literal["sufficient", "empty", "partial", "conflicting", "invalid"]
+
+
 class TicketState(TypedDict, total=False):
     content: str
     email: str
@@ -19,6 +22,7 @@ class TicketState(TypedDict, total=False):
     in_scope: bool | None
     relevance_score: int | None
     relevance_reasoning: str | None
+    evidence_status: EvidenceStatus
     knowledge: list[str]
     ticket: Ticket
     current_query: str | None

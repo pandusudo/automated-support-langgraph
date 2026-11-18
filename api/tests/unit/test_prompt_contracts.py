@@ -65,6 +65,7 @@ def test_empty_knowledge_skips_scoring_model(monkeypatch):
         {"ticket": Ticket(raw_text="question", email="a@example.com")}
     )
     assert result["relevance_score"] == 0
+    assert result["evidence_status"] == "empty"
     assert result["knowledge"] == result["document_references"] == []
     chat.assert_not_called()
 
@@ -72,4 +73,9 @@ def test_empty_knowledge_skips_scoring_model(monkeypatch):
 @pytest.mark.parametrize("score", [-1, 101])
 def test_score_bounds(score):
     with pytest.raises(ValidationError):
-        retrieval.RelevanceScore(score=score, reasoning="evidence")
+        retrieval.RelevanceScore(
+            score=score,
+            reasoning="evidence",
+            evidence_status="sufficient",
+            cited_chunk_ids=[7],
+        )

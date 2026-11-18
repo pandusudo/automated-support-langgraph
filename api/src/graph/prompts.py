@@ -49,7 +49,13 @@ partial answer; 50–74 = substantial but incomplete answer; 75–99 = nearly co
 with minor gaps; 100 = fully supported answer. These are coverage scores, not
 calibrated probabilities. Explain missing conditions, unanswered parts, or conflicts.
 Conflicting snippets without a stated precedence cannot establish a definitive
-policy answer. Return only the requested structured score and short reasoning.
+policy answer. Mark evidence as conflicting when relevant sources disagree and
+no supplied rule resolves the disagreement. Use empty when no chunk supplies
+usable evidence, partial when a material part or prerequisite is missing, and
+sufficient only when every material part is supported and its prerequisites
+are established. Report the IDs of the supplied chunks used for the assessment.
+Sufficient evidence requires at least one cited chunk. Explain the specific gap
+or conflict in reasoning when present. Return only the structured assessment.
 """
 
 REWRITE_SYSTEM = """Rewrite a search query for an internal support knowledge base.

@@ -16,7 +16,13 @@ def prepare_review(state):
     if state.get("rewrite_issue"):
         reasons.append("Query rewrite failed: " + state["rewrite_issue"])
 
-    if (state.get("relevance_score") or 0) < 50 and state.get(
+    evidence = state.get("evidence_status")
+
+    if evidence == "sufficient":
+        reasons.append("Evidence-based draft requires human review")
+    elif evidence in ("empty", "partial", "conflicting", "invalid"):
+        reasons.append("Retrieved evidence requires review: " + evidence)
+    elif (state.get("relevance_score") or 0) < 50 and state.get(
         "retry_count", 0
     ) >= state.get("max_retries", 2):
         reasons.append("CRAG relevance insufficient after retries")
