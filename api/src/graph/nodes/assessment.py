@@ -8,6 +8,8 @@ from pydantic import BaseModel, Field
 
 from config.settings import settings
 from graph.contracts.state import Ticket, TicketState
+from graph.contracts.triage import TriageReason
+from graph.nodes.triage import decide_triage
 
 MAX_RETRIES = 2
 
@@ -37,6 +39,23 @@ class TicketAssessment(BaseModel):
     scope_reason_code: Literal[
         "supported_topic", "unrelated_topic", "insufficient_context", "mixed_topics"
     ]
+    triage_reason_code: TriageReason
+    triage_detail: str
+
+
+def assessment_update(ticket: Ticket, result: TicketAssessment) -> dict:
+    return {
+        "urgency_score": result.urgency_score,
+        "scope_decision": result.scope_decision,
+        "scope_reason": result.scope_reason,
+        "scope_reason_code": result.scope_reason_code,
+        "in_scope": {"in_scope": True, "out_of_scope": False, "uncertain": None}[
+            result.scope_decision
+        ],
+        "triage": decide_triage(
+            ticket.raw_text, result.triage_reason_code, result.triage_detail
+        ),
+    }
 
 
 def assess_ticket(state: TicketState) -> dict:
@@ -76,15 +95,7 @@ def assess_ticket(state: TicketState) -> dict:
         )
     )
 
-    return {
-        "urgency_score": result.urgency_score,
-        "scope_decision": result.scope_decision,
-        "scope_reason": result.scope_reason,
-        "scope_reason_code": result.scope_reason_code,
-        "in_scope": {"in_scope": True, "out_of_scope": False, "uncertain": None}[
-            result.scope_decision
-        ],
-    }
+    return assessment_update(ticket, result)
 
 
 def out_of_scope_response(state: TicketState) -> dict:
@@ -94,7 +105,7 @@ def out_of_scope_response(state: TicketState) -> dict:
 
 
 def route_after_assess(state: TicketState) -> str:
-    """Route to the out-of-scope response or continue scoring relevance."""
+    """Preserve scope review and prevent automatic closure of sensitive reports."""
     decision = state.get("scope_decision")
 
     if decision == "uncertain" or (decision is None and state.get("in_scope") is None):
@@ -103,7 +114,24 @@ def route_after_assess(state: TicketState) -> str:
     if decision == "out_of_scope" or (
         decision is None and state.get("in_scope") is False
     ):
+        triage = state.get("triage")
+
+        if triage and triage["reason_code"] in (
+            "security_report",
+            "sensitive_operation",
+        ):
+            return "scope_review_checkpoint"
+
         return "out_of_scope"
+
+    return route_in_scope(state)
+
+
+def route_in_scope(state: TicketState) -> str:
+    triage = state.get("triage")
+
+    if triage and triage["action"] != "evaluate_knowledge":
+        return "prepare_review"
 
     return "score_relevance"
 
@@ -148,12 +176,4 @@ async def aassess_ticket(
         )
     )
 
-    return {
-        "urgency_score": result.urgency_score,
-        "scope_decision": result.scope_decision,
-        "scope_reason": result.scope_reason,
-        "scope_reason_code": result.scope_reason_code,
-        "in_scope": {"in_scope": True, "out_of_scope": False, "uncertain": None}[
-            result.scope_decision
-        ],
-    }
+    return assessment_update(ticket, result)

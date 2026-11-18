@@ -52,6 +52,8 @@ def test_assessment_messages(monkeypatch):
         "scope_reason": "No context",
         "scope_reason_code": "insufficient_context",
         "urgency_score": 20,
+        "triage_reason_code": "missing_customer_information",
+        "triage_detail": "Which transaction is affected?",
     }
     monkeypatch.setattr(
         assessment,

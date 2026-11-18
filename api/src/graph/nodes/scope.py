@@ -5,6 +5,8 @@ from langchain_core.runnables import RunnableConfig
 from config.settings import settings
 from graph.contracts.interrupts import interrupt_with_config
 from graph.contracts.review import ScopeDecision
+from graph.contracts.state import TicketState
+from graph.nodes.assessment import route_in_scope
 
 
 def prepare_scope_review(state):
@@ -23,6 +25,7 @@ def scope_review_checkpoint(state, config: RunnableConfig | None = None):
             "urgency_score": state.get("urgency_score"),
             "scope_reason": state.get("scope_reason"),
             "scope_reason_code": state.get("scope_reason_code"),
+            "triage": state.get("triage"),
         },
         config,
     )
@@ -41,5 +44,5 @@ def apply_scope_review(state):
     }
 
 
-def route_after_scope_review(state):
-    return "score_relevance" if state["in_scope"] else "out_of_scope_response"
+def route_after_scope_review(state: TicketState) -> str:
+    return route_in_scope(state) if state["in_scope"] else "out_of_scope_response"

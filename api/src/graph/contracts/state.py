@@ -3,6 +3,8 @@ from typing import Literal, TypedDict
 
 from pydantic import BaseModel, Field
 
+from graph.contracts.triage import TriageDecision
+
 
 class Ticket(BaseModel):
     """Structured ticket object produced by the first node."""
@@ -74,6 +76,7 @@ class TicketState(TypedDict, total=False):
     scope_review_decision: Literal["in_scope", "out_of_scope"]
     scope_review_reason: str
     scope_review_wait_seconds: float
+    triage: TriageDecision
 
     draft_issue: Literal["empty", "non_text", "unresolved_todo"] | None
     rewrite_issue: Literal["empty", "non_text", "duplicate"] | None

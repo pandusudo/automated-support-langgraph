@@ -185,6 +185,7 @@ def build_graph(
         {
             "score_relevance": "score_relevance",
             "out_of_scope_response": "out_of_scope_response",
+            "prepare_review": "prepare_review",
         },
     )
 
@@ -198,6 +199,7 @@ def build_graph(
             "out_of_scope": "out_of_scope_response",
             "score_relevance": "score_relevance",
             "scope_review_checkpoint": "prepare_scope_review",
+            "prepare_review": "prepare_review",
         },
     )
 

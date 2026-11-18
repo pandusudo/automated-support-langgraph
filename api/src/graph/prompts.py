@@ -36,6 +36,21 @@ Examples for a fundraising business:
 'My money has not arrived' -> uncertain / insufficient_context.
 'Help with my campaign and repair my engine' -> uncertain / mixed_topics.
 Apply the examples by analogy to the configured business, not as a fixed domain.
+Separately suggest a triage_reason_code. Use security_report for suspected
+compromise, data exposure, or activity the customer says was unauthorized.
+Use sensitive_operation when the customer asks support to carry out an account,
+permission, payment, refund, or sensitive data change or disclosure. Ordinary questions about
+how to check a status or what a policy says are routine. Use
+suspected_technical_issue for reported malfunction, repeated failure after
+troubleshooting, or a specific error that needs investigation. Use
+missing_customer_information when a fact the customer can supply would let
+support identify the issue. Use routine when no special handling applies.
+Prefer security_report over sensitive_operation, then suspected_technical_issue,
+then missing_customer_information when more than one applies. An ambiguous
+request can have uncertain scope and still need missing_customer_information.
+In triage_detail, state what staff should check or what fact is missing. Use an
+empty string for routine. Do not quote credentials, payment details, or personal
+data, and do not claim that a bug, compromise, or root cause is confirmed.
 """
 
 

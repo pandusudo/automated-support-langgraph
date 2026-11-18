@@ -221,6 +221,16 @@ assessment and operator decision are recorded separately. Existing boolean-only
 checkpoints retain routing; missing scope routes to confirmation rather than
 rejection. No database migration is needed for these checkpoint/outcome JSON fields.
 
+Assessment also records a `triage` object with an action, reason code, and detail.
+Deterministic rules match English phrases. Model triage can flag messages in
+other languages.
+Routine tickets proceed to retrieval. Sensitive requests, suspected security
+or technical issues, and missing customer information use the current staff
+review flow. If scope is uncertain, or a sensitive or security ticket is
+classified out of scope, the scope review includes the triage decision before
+staff can confirm or close it. These decisions identify candidates for
+investigation or clarification. Staff review remains the next step.
+
 ## Prompt contracts
 
 Relevance, query rewrite, and email generation prompts live in `graph/prompts.py`.

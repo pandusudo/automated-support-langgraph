@@ -21,6 +21,7 @@ def human_review_checkpoint(
             "urgency_score": state.get("urgency_score"),
             "relevance_score": state.get("relevance_score"),
             "evidence_status": state.get("evidence_status"),
+            "triage": state.get("triage"),
             "relevance_reasoning": state.get("relevance_reasoning"),
         },
         config,

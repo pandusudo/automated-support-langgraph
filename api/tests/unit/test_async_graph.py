@@ -29,6 +29,8 @@ def test_async_tickets_overlap_and_forward_config(monkeypatch):
                 "scope_decision": "out_of_scope",
                 "scope_reason": "unrelated",
                 "scope_reason_code": "unrelated_topic",
+                "triage_reason_code": "routine",
+                "triage_detail": "",
             }
 
         llm = Mock(ainvoke=AsyncMock(side_effect=answer))
