@@ -86,14 +86,14 @@ def model_response(scope, reason, detail):
             "security_report",
         ),
         (
-            "Pencairan gagal tiga kali dengan kode E102.",
+            "The payout failed three times with error code E102.",
             "in_scope",
             "suspected_technical_issue",
             "investigation_candidate",
             "suspected_technical_issue",
         ),
         (
-            "Uang saya belum masuk.",
+            "My money hasn't arrived.",
             "uncertain",
             "missing_customer_information",
             "clarification_candidate",
@@ -175,12 +175,16 @@ def test_triage_routes_through_existing_review(
 @pytest.mark.parametrize(
     ("content", "model_reason", "expected_reason"),
     [
-        ("Tolong ubah rekening pencairan saya.", "routine", "routine"),
-        ("Akun saya diretas.", "routine", "routine"),
-        ("Akun saya diretas.", "security_report", "security_report"),
+        (
+            "Please redirect the funds to a different financial institution.",
+            "routine",
+            "routine",
+        ),
+        ("Somebody else got into my account.", "routine", "routine"),
+        ("Somebody else got into my account.", "security_report", "security_report"),
     ],
 )
-def test_indonesian_triage_uses_model_suggestion(
+def test_triage_uses_model_suggestion_without_a_rule_match(
     content, model_reason, expected_reason
 ):
     result = triage.decide_triage(content, model_reason, "Model detail")

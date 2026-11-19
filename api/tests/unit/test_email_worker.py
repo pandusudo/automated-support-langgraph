@@ -27,6 +27,7 @@ def repository(row):
     repo = Mock(
         get_internal=AsyncMock(side_effect=lambda _: dict(row)),
         uncertain_delivery=AsyncMock(return_value=False),
+        current_revision=AsyncMock(return_value=0),
     )
 
     async def set_status(_, status):

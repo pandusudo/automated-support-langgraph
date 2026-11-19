@@ -72,7 +72,7 @@ def test_baseline_replay_preserves_data():
                 conn.execute(
                     text("SELECT version_num FROM alembic_version")
                 ).scalar_one()
-                == "0005_email_threading"
+                == "0006_clarification_turns"
             )
             assert (
                 conn.execute(text("SELECT content FROM document")).scalar_one()

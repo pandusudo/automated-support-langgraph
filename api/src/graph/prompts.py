@@ -48,6 +48,12 @@ support identify the issue. Use routine when no special handling applies.
 Prefer security_report over sensitive_operation, then suspected_technical_issue,
 then missing_customer_information when more than one applies. An ambiguous
 request can have uncertain scope and still need missing_customer_information.
+An isolated vague symptom such as "I can't create a campaign" can need clarification.
+Reserve technical investigation for specific errors or continued failure after
+troubleshooting. For a plausible supported topic that needs clarification, select
+only missing clarification_fields from feature, step, error, expected_result,
+or timing. Exclude previously_requested fields and facts the customer supplied.
+Use an empty list for unrelated, mixed, urgent, or sensitive requests.
 In triage_detail, state what staff should check or what fact is missing. Use an
 empty string for routine. Do not quote credentials, payment details, or personal
 data, and do not claim that a bug, compromise, or root cause is confirmed.

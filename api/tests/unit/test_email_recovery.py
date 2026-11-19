@@ -34,6 +34,7 @@ def fake_repository(attempts=0, uncertain=False):
         get_internal=AsyncMock(side_effect=lambda _: dict(event)),
         due=AsyncMock(return_value=True),
         uncertain_delivery=AsyncMock(return_value=uncertain),
+        current_revision=AsyncMock(return_value=0),
         heartbeat=AsyncMock(),
     )
 

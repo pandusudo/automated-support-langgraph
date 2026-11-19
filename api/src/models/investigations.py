@@ -25,6 +25,7 @@ class InvestigationCase(SQLModel, table=True):
     reason_code: str
     summary: dict = Field(sa_column=Column(JSON, nullable=False))
     status: str = "open"
+    opened_revision: int = 0
     assigned_to: str | None = None
     close_reason: str | None = None
     created_at: datetime = Field(

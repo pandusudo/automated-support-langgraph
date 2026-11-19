@@ -2,7 +2,7 @@
 
 from config.async_db import async_ticket_lock
 from jobs.retry_policy import MAX_ATTEMPTS, retry_delay
-from services.email_processing import checkpoint_status
+from services.email_processing import checkpoint_revision, checkpoint_status
 from services.errors import ApplicationError, ErrorKind
 
 
@@ -16,20 +16,22 @@ async def recover_event(event_id, repository, graph):
 
             event = await repository.get_internal(event_id)
 
-            if event.get("revision", 0) > 0:
-                await repository.complete_recorded_replies(
-                    event["ticket_id"], event["revision"]
-                )
-
-                return "completed"
-
             snapshot = await graph.aget_state(
                 {"configurable": {"thread_id": event["ticket_id"]}}
             )
+            revision = event.get("revision", 0)
+            same_turn = (
+                bool(snapshot.values) and checkpoint_revision(snapshot) == revision
+            )
 
             if await repository.uncertain_delivery(event["ticket_id"]):
+                if revision > checkpoint_revision(snapshot):
+                    await repository.requeue(event_id, delay=retry_delay(1))
+
+                    return "queued"
+
                 status = "needs_reconciliation"
-            elif snapshot.values and checkpoint_status(snapshot) != "processing":
+            elif same_turn and checkpoint_status(snapshot) != "processing":
                 status = checkpoint_status(snapshot)
             elif event["attempts"] >= MAX_ATTEMPTS:
                 status = "failed"
@@ -67,11 +69,6 @@ async def manual_retry(
                 "Only failed or reconciled events can be manually retried",
             )
 
-        if event.get("revision", 0) > 0:
-            await repository.requeue(event_id, action="manual_retry", note=note)
-
-            return "queued"
-
         if await repository.uncertain_delivery(event["ticket_id"]):
             raise ApplicationError(
                 ErrorKind.CONFLICT, "Resolve all delivery claims before retrying"
@@ -81,7 +78,11 @@ async def manual_retry(
             {"configurable": {"thread_id": event["ticket_id"]}}
         )
 
-        if snapshot.values and checkpoint_status(snapshot) != "processing":
+        if (
+            snapshot.values
+            and checkpoint_revision(snapshot) == event.get("revision", 0)
+            and checkpoint_status(snapshot) != "processing"
+        ):
             status = checkpoint_status(snapshot)
             await repository.set_status(event_id, status)
 
@@ -101,6 +102,17 @@ async def manual_retry(
         )
 
         return "queued"
+
+
+async def expire_waiting_ticket(ticket_id: str, repository) -> bool:
+    try:
+        async with async_ticket_lock(ticket_id):
+            return await repository.expire_clarification(ticket_id)
+    except ApplicationError as error:
+        if error.kind == ErrorKind.CONFLICT:
+            return False
+
+        raise
 
 
 async def reconcile_delivery(

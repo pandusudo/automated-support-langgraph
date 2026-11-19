@@ -15,7 +15,13 @@ def delivery_message_id(key: str) -> str:
     return f"<{digest}@support-ticket.local>"
 
 
-def smtp_send(recipient: str, body: str, *, message_id: str | None = None) -> None:
+def smtp_send(
+    recipient: str,
+    body: str,
+    *,
+    message_id: str | None = None,
+    in_reply_to: str | None = None,
+) -> None:
     if not settings.smtp_host or not settings.smtp_from:
         raise RuntimeError("Configure SMTP_HOST and SMTP_FROM before sending")
 
@@ -26,6 +32,10 @@ def smtp_send(recipient: str, body: str, *, message_id: str | None = None) -> No
 
     if message_id is not None:
         message["Message-ID"] = message_id
+
+    if in_reply_to is not None:
+        message["In-Reply-To"] = in_reply_to
+        message["References"] = in_reply_to
 
     message.set_content(body)
 
@@ -44,10 +54,12 @@ def smtp_send(recipient: str, body: str, *, message_id: str | None = None) -> No
             raise RuntimeError("SMTP recipient rejected")
 
 
-def bind_delivery(sender, key: str):
+def bind_delivery(sender, key: str, in_reply_to: str | None = None):
     # Keep the two-argument injected sender interface used by callers and tests.
     if sender is smtp_send:
-        return partial(sender, message_id=delivery_message_id(key))
+        return partial(
+            sender, message_id=delivery_message_id(key), in_reply_to=in_reply_to
+        )
 
     return sender
 

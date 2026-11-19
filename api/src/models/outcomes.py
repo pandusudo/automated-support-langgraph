@@ -1,6 +1,8 @@
 """Database tables for delivery tracking and persisted ticket outcomes."""
 
-from sqlalchemy import JSON, Column, UniqueConstraint
+from datetime import datetime
+
+from sqlalchemy import JSON, Column, DateTime, UniqueConstraint
 from sqlmodel import Field, SQLModel
 
 
@@ -12,6 +14,13 @@ class Delivery(SQLModel, table=True):
     status: str
     body: str
     message_id: str | None = None
+    clarification_fields: list[str] | None = Field(
+        default=None, sa_column=Column(JSON(none_as_null=True))
+    )
+    conversation_revision: int | None = None
+    sent_at: datetime | None = Field(
+        default=None, sa_column=Column(DateTime(timezone=True))
+    )
 
 
 class TicketOutcome(SQLModel, table=True):

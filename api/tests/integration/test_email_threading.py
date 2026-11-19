@@ -1,6 +1,7 @@
 import asyncio
 from contextlib import asynccontextmanager
-from unittest.mock import Mock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from langgraph.checkpoint.memory import MemorySaver
@@ -12,8 +13,10 @@ from test_email_outbox import payload
 
 from config.async_db import async_ticket_lock
 from config.settings import settings
+from graph.contracts.state import Ticket
 from graph.graph import build_graph
 from graph.nodes import assessment, drafting, retrieval
+from models.investigations import InvestigationCase
 from repositories.async_graph import AsyncTicketRepository
 from repositories.email_events import EmailEventRepository
 from schemas.tickets import ReviewResume
@@ -74,6 +77,18 @@ def test_verified_replies_share_revision_without_replaying_graph(threading_runti
         async with threading_runtime() as (events, repository):
             root, parent = await setup_parent(events, repository)
             ticket_id = root["ticket_id"]
+            await repository.create(
+                Ticket(ticket_id=ticket_id, raw_text="Original", email=root["sender"])
+            )
+            await repository.open_investigation(
+                ticket_id,
+                InvestigationCase(
+                    ticket_id=ticket_id,
+                    destination="support",
+                    reason_code="suspected_technical_issue",
+                    summary={},
+                ),
+            )
             first = await events.accept(reply("first", parent))
             second = await events.accept(reply("second", parent))
             duplicate = await events.accept(reply("first", parent))
@@ -86,15 +101,14 @@ def test_verified_replies_share_revision_without_replaying_graph(threading_runti
                 await events.accept(reply("first", "<wrong@example.com>"))
             assert conflict.value.kind == ErrorKind.CONFLICT
 
-            graph = Mock()
+            graph = Mock(aget_state=AsyncMock(return_value=SimpleNamespace(values={})))
             assert await process_event(second["id"], events, graph) == "completed"
             assert await process_event(first["id"], events, graph) == "completed"
-            assert (await events.get_internal(root["id"]))["status"] == "queued"
+            assert (await events.get_internal(root["id"]))["status"] == "completed"
             assert [row["revision"] for row in await events.replies(ticket_id)] == [
                 1,
                 2,
             ]
-            graph.aget_state.assert_not_called()
             graph.ainvoke.assert_not_called()
 
     asyncio.run(run())
@@ -178,7 +192,7 @@ def test_new_reply_blocks_stale_approval_and_replayed_delivery(
                 kind="review",
                 review={"decision": "approve"},
             )
-            await events.accept(reply("new-info", parent))
+            new_event = await events.accept(reply("new-info", parent))
             stale = await tickets.pending(graph, ticket_id, events)
             assert stale["payload"]["conversation_revision"] == 1
             assert stale["payload"]["stale"] is True
@@ -203,5 +217,23 @@ def test_new_reply_blocks_stale_approval_and_replayed_delivery(
                     f"{ticket_id}:prior-message", ticket_id, "Previous support email"
                 )
 
+            sender.assert_not_called()
+            assert (
+                await process_event(new_event["id"], events, graph) == "pending_review"
+            )
+            current = await tickets.pending(graph, ticket_id, events)
+            assert current["interrupt_id"] != pending["interrupt_id"]
+            assert current["payload"]["conversation_revision"] == 1
+            assert not current["payload"].get("stale")
+            result = await tickets.resume(
+                graph,
+                repository,
+                ticket_id,
+                approval.model_copy(update={"interrupt_id": current["interrupt_id"]}),
+                events,
+            )
+            assert result["status"] == "resolved"
+            assert (await events.get_internal(new_event["id"]))["status"] == "completed"
+
     asyncio.run(run())
-    sender.assert_not_called()
+    sender.assert_called_once()

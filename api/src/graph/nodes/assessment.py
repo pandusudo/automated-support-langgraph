@@ -7,6 +7,7 @@ from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, Field
 
 from config.settings import settings
+from graph.contracts.clarification import ClarificationField
 from graph.contracts.state import Ticket, TicketState
 from graph.contracts.triage import TriageReason
 from graph.nodes.triage import decide_triage
@@ -41,6 +42,7 @@ class TicketAssessment(BaseModel):
     ]
     triage_reason_code: TriageReason
     triage_detail: str
+    clarification_fields: list[ClarificationField] = Field(default_factory=list)
 
 
 def assessment_update(ticket: Ticket, result: TicketAssessment) -> dict:
@@ -55,6 +57,7 @@ def assessment_update(ticket: Ticket, result: TicketAssessment) -> dict:
         "triage": decide_triage(
             ticket.raw_text, result.triage_reason_code, result.triage_detail
         ),
+        "clarification_fields": result.clarification_fields,
     }
 
 
@@ -88,7 +91,14 @@ def assess_ticket(state: TicketState) -> dict:
                 ),
                 HumanMessage(
                     content=json.dumps(
-                        {"email": ticket.email, "ticket": ticket.raw_text}
+                        {
+                            "email": ticket.email,
+                            "ticket": ticket.raw_text,
+                            "previously_requested": state.get(
+                                "asked_clarification_fields"
+                            )
+                            or [],
+                        }
                     )
                 ),
             ]
@@ -174,7 +184,14 @@ async def aassess_ticket(
                 ),
                 HumanMessage(
                     content=json.dumps(
-                        {"email": ticket.email, "ticket": ticket.raw_text}
+                        {
+                            "email": ticket.email,
+                            "ticket": ticket.raw_text,
+                            "previously_requested": state.get(
+                                "asked_clarification_fields"
+                            )
+                            or [],
+                        }
                     )
                 ),
             ],

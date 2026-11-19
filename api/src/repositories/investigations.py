@@ -7,6 +7,7 @@ from sqlalchemy import update
 from sqlalchemy.dialects.postgresql import insert
 from sqlmodel import Session, col, select
 
+from models.email_events import EmailEvent
 from models.investigations import InvestigationCase
 from services.errors import ApplicationError, ErrorKind
 
@@ -16,11 +17,30 @@ class InvestigationRepository:
         self.session = session
 
     def open(self, investigation: InvestigationCase) -> None:
-        # A graph replay may occur after commit, even after the operator closes
-        # the case. The existing row and its ownership always win.
+        # Only a newly assessed turn can reopen a closed investigation.
         statement = insert(InvestigationCase).values(**investigation.model_dump())
         self.session.exec(
-            statement.on_conflict_do_nothing(index_elements=["ticket_id"])
+            statement.on_conflict_do_update(
+                index_elements=["ticket_id"],
+                set_={
+                    "destination": statement.excluded.destination,
+                    "reason_code": statement.excluded.reason_code,
+                    "summary": statement.excluded.summary,
+                    "opened_revision": statement.excluded.opened_revision,
+                    "status": "open",
+                    "assigned_to": None,
+                    "assigned_at": None,
+                    "close_reason": None,
+                    "closed_at": None,
+                },
+                where=(
+                    (InvestigationCase.status == "closed")
+                    & (
+                        InvestigationCase.opened_revision
+                        < investigation.opened_revision
+                    )
+                ),
+            )
         )
         self.session.commit()
 
@@ -54,6 +74,18 @@ class InvestigationRepository:
             raise ApplicationError(ErrorKind.NOT_FOUND, "Investigation case not found")
 
         return investigation
+
+    def customer_replies(self, ticket_id: str) -> list[dict]:
+        rows = self.session.exec(
+            select(EmailEvent.revision, EmailEvent.subject, EmailEvent.body)
+            .where(EmailEvent.ticket_id == ticket_id, EmailEvent.revision > 0)
+            .order_by(EmailEvent.revision)
+        )
+
+        return [
+            {"revision": revision, "subject": subject, "body": body}
+            for revision, subject, body in rows
+        ]
 
     def claim(
         self, ticket_id: str, operator: str, engineering: bool

@@ -73,6 +73,9 @@ class AsyncTicketRepository(AsyncRepository):
     async def handoff(self, ticket_id, reason):
         return await self.call("handoff", ticket_id, reason)
 
+    async def start_turn(self, ticket_id: str) -> None:
+        await self.call("start_turn", ticket_id)
+
     async def open_investigation(
         self, ticket_id: str, investigation: InvestigationCase
     ) -> None:
@@ -80,6 +83,9 @@ class AsyncTicketRepository(AsyncRepository):
 
     async def claim(self, key, ticket_id, body):
         return await self.call("claim", key, ticket_id, body)
+
+    async def claim_clarification(self, key, ticket_id, body, fields):
+        return await self.call("claim", key, ticket_id, body, fields)
 
     async def delivered(self, key):
         return await self.call("delivered", key)

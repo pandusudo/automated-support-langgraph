@@ -7,7 +7,12 @@ import logging
 import signal
 
 from jobs.tasks import runtime
-from services.email_recovery import manual_retry, reconcile_delivery, recover_event
+from services.email_recovery import (
+    expire_waiting_ticket,
+    manual_retry,
+    reconcile_delivery,
+    recover_event,
+)
 from services.errors import ApplicationError
 from utils.error_logging import error_details
 
@@ -25,6 +30,18 @@ async def recover_once(repository, graph) -> dict:
             logger.error(
                 "Email recovery failed event_id=%s details=%s",
                 event_id,
+                error_details(error),
+            )
+            counts["errors"] = counts.get("errors", 0) + 1
+
+    for ticket_id in await repository.expired_clarifications():
+        try:
+            if await expire_waiting_ticket(ticket_id, repository):
+                counts["closed_no_reply"] = counts.get("closed_no_reply", 0) + 1
+        except Exception as error:
+            logger.error(
+                "Clarification expiry failed ticket_id=%s details=%s",
+                ticket_id,
                 error_details(error),
             )
             counts["errors"] = counts.get("errors", 0) + 1

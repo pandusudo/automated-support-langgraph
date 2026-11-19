@@ -32,7 +32,9 @@ def execute(args: argparse.Namespace) -> None:
                 )
             )
         elif args.command == "show":
-            print(repository.get(args.ticket_id).model_dump_json())
+            case = repository.get(args.ticket_id).model_dump(mode="json")
+            case["customer_replies"] = repository.customer_replies(args.ticket_id)
+            print(json.dumps(case))
         else:
             with TicketRepository().lock(args.ticket_id):
                 if args.command == "claim":

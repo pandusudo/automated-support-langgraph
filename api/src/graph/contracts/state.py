@@ -3,6 +3,7 @@ from typing import Literal, TypedDict
 
 from pydantic import BaseModel, Field
 
+from graph.contracts.clarification import ClarificationField
 from graph.contracts.triage import TriageDecision
 
 
@@ -79,6 +80,12 @@ class TicketState(TypedDict, total=False):
     scope_review_wait_seconds: float
     triage: TriageDecision
     investigation_acknowledgment_body: str | None
+    conversation_revision: int
+    inbound_message_id: str | None
+    clarification_fields: list[ClarificationField]
+    asked_clarification_fields: list[ClarificationField]
+    clarification_rounds: int
+    clarification_body: str | None
 
     draft_issue: Literal["empty", "non_text", "unresolved_todo"] | None
     rewrite_issue: Literal["empty", "non_text", "duplicate"] | None

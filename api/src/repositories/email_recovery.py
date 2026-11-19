@@ -228,7 +228,9 @@ class RecoveryRepository:
             await conn.execute(
                 update(Delivery)
                 .where(Delivery.key == delivery_key)
-                .values(status=decision)
+                .values(
+                    status=decision, sent_at=func.now() if decision == "sent" else None
+                )
             )
             audit = EmailRecoveryAction(
                 event_id=event["id"],
@@ -240,7 +242,7 @@ class RecoveryRepository:
                 EmailRecoveryAction.__table__.insert().values(**audit.model_dump())
             )
 
-    async def begin_resume(self, ticket_id: str) -> dict | None:
+    async def begin_resume(self, ticket_id: str, revision: int = 0) -> dict | None:
         """Track a human-authorized HTTP execution without consuming a job retry."""
 
         async with self.engine.begin() as conn:
@@ -249,7 +251,8 @@ class RecoveryRepository:
                     await conn.execute(
                         update(EmailEvent)
                         .where(
-                            EmailEvent.ticket_id == ticket_id, EmailEvent.revision == 0
+                            EmailEvent.ticket_id == ticket_id,
+                            EmailEvent.revision == revision,
                         )
                         .values(
                             status="processing",

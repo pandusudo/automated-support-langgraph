@@ -94,6 +94,7 @@ def build_case(
         destination="security" if security else "support",
         reason_code=triage["reason_code"],
         summary=summary,
+        opened_revision=state.get("conversation_revision") or 0,
     )
 
 

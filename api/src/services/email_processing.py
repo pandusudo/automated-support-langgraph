@@ -5,6 +5,7 @@ import logging
 import time
 
 from config.async_db import async_ticket_lock
+from graph.contracts.state import TicketState
 from jobs.retry_policy import HEARTBEAT_SECONDS, MAX_ATTEMPTS, retry_delay, transient
 from utils.error_logging import error_details
 
@@ -22,10 +23,50 @@ def checkpoint_status(snapshot) -> str:
         "out_of_scope",
         "closed",
         "escalated",
+        "waiting_customer",
     ):
         return "completed"
 
     return "processing"
+
+
+def checkpoint_revision(snapshot) -> int:
+    return snapshot.values.get("conversation_revision") or 0
+
+
+async def turn_input(repository, event):
+    revision = event.get("revision", 0)
+    initial = {
+        "ticket_id": event["ticket_id"],
+        "email": event["sender"],
+        "content": (event["subject"] + "\n\n" + event["body"]).strip(),
+    }
+
+    if event.get("message_id"):
+        initial["inbound_message_id"] = event["message_id"]
+
+    if revision == 0:
+        return initial
+
+    messages, rounds = await repository.conversation(event["ticket_id"], revision)
+    # A fresh START on the same LangGraph thread discards the old pending task.
+    # Explicitly reset channels so old drafts and review decisions cannot leak.
+    return {
+        **dict.fromkeys(TicketState.__annotations__),
+        **initial,
+        "inbound_message_id": event.get("message_id"),
+        "content": "\n\n--- Customer message ---\n\n".join(messages),
+        "conversation_revision": revision,
+        "clarification_rounds": len(rounds),
+        "asked_clarification_fields": list(
+            dict.fromkeys(field for turn in rounds for field in turn)
+        ),
+        "knowledge": [],
+        "document_references": [],
+        "review_wait_seconds": 0,
+        "admin_instruction_history": [],
+        "revision_count": 0,
+    }
 
 
 async def invoke_with_heartbeat(graph, initial, config, repository, event):
@@ -70,26 +111,42 @@ async def process_event(event_id, repository, graph):
         if event["status"] in ("completed", "needs_reconciliation", "failed"):
             return event["status"]
 
-        if event.get("revision", 0) > 0:
-            await repository.complete_recorded_replies(
-                event["ticket_id"], event["revision"]
-            )
-
-            return "completed"
-
+        revision = event.get("revision", 0)
+        latest_revision = await repository.current_revision(event["ticket_id"])
         config = {"configurable": {"thread_id": event["ticket_id"]}}
         snapshot = await graph.aget_state(config)
+        same_turn = bool(snapshot.values) and checkpoint_revision(snapshot) == revision
 
         if await repository.uncertain_delivery(event["ticket_id"]):
+            if revision > checkpoint_revision(snapshot):
+                await repository.requeue(event_id, delay=retry_delay(1))
+
+                return "queued"
+
             await repository.set_status(event_id, "needs_reconciliation")
 
             return "needs_reconciliation"
 
-        if snapshot.values and checkpoint_status(snapshot) != "processing":
+        if revision < latest_revision:
+            await repository.set_status(event_id, "completed")
+
+            return "completed"
+
+        if same_turn and checkpoint_status(snapshot) != "processing":
             status = checkpoint_status(snapshot)
             await repository.set_status(event_id, status)
 
             return status
+
+        if revision > 0:
+            await repository.supersede_older_events(event["ticket_id"], revision)
+
+            if not same_turn and await repository.active_investigation(
+                event["ticket_id"]
+            ):
+                await repository.set_status(event_id, "completed")
+
+                return "completed"
 
         if not await repository.due(event_id):
             return "queued"
@@ -122,15 +179,7 @@ async def process_event(event_id, repository, graph):
         )
 
         try:
-            initial = (
-                None
-                if snapshot.values
-                else {
-                    "ticket_id": event["ticket_id"],
-                    "email": event["sender"],
-                    "content": (event["subject"] + "\n\n" + event["body"]).strip(),
-                }
-            )
+            initial = None if same_turn else await turn_input(repository, event)
             await invoke_with_heartbeat(graph, initial, config, repository, attempt)
             status = checkpoint_status(await graph.aget_state(config))
 

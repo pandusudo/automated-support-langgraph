@@ -442,13 +442,14 @@ unconfirmed parent delivery returns 503. Retry with the same event ID and
 payload. Outbound messages sent before this migration have no stored Message-ID.
 
 Linked replies are assigned a revision and stored with their outbox entry.
-The worker marks a recorded reply complete without rerunning the graph or
-mailing the customer. Operators can read replies in revision order with
+The worker starts the newest revision on the existing graph thread with the
+original report and up to five recent customer replies. For an active
+investigation, the reply is available to its operator through
+`jobs.investigations show`. Operators can also read replies in revision order with
 `PYTHONPATH=src uv run --locked python -m jobs.recovery replies TICKET_ID`.
 A newer reply marks an older pending response stale and attempts to send it
 return 409. The same ticket lock orders reply acceptance, approval, and SMTP
-claims. Automatic processing of the updated conversation belongs to the
-clarification workflow.
+claims.
 
 Poll status_url with the same token. Status can already have advanced by the time
 an existing event is returned. Supported statuses are queued, processing,
@@ -462,6 +463,22 @@ payload returns the same identity without another outbox entry; changing its
 payload while reusing the ID returns 409. Other errors include 401 invalid
 credentials, 404 unknown event, 413 oversized body, and 422 invalid input. Status
 responses exclude email contents, credentials, payload hashes, and internal errors.
+
+### Automatic clarification
+
+For eligible webhook tickets that need more customer information, the worker
+sends a short set of predefined questions in English without
+staff approval. For example, a vague campaign creation report can get questions
+about the failing step and error text. Mixed scope, urgent, sensitive, and
+security cases follow their staff routes. Routine solution drafts still
+require approval.
+
+After confirmed delivery, the ticket becomes `waiting_customer`. A verified
+reply resumes triage in the same ticket and earlier questions are excluded
+from later rounds. There are at most two rounds. The reconciler closes a
+ticket after seven days without a reply and sends no reminder. A verified
+late reply reopens triage. Use MailHog to check the question and forward a
+webhook reply with the outbound Message-ID as `in_reply_to`.
 
 ### Dispatcher, broker, and worker
 
@@ -508,7 +525,7 @@ host-run MailHog. MailHog must be started separately. Use its UI at
 http://localhost:8025 to inspect test deliveries.
 
 Apply make migrate explicitly before starting an updated runtime. The required
-schema revision is 0005_email_threading; startup validates it and does not migrate.
+schema revision is 0006_clarification_turns; startup validates it and does not migrate.
 See [migration procedures](migrations/README.md) for existing installations.
 
 From api/:

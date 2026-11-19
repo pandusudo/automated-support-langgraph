@@ -213,8 +213,17 @@ async def asend_email(state, ticket_repository, sender):
         body = state.get("edited_body") or state.get("draft_response") or ""
 
     ticket = state["ticket"]
-    key = ticket.ticket_id + ":" + hashlib.sha256(body.encode()).hexdigest()
-    await adeliver_email(ticket, ticket_repository, sender, key=key, body=body)
+    revision = state.get("conversation_revision") or 0
+    prefix = f"{ticket.ticket_id}:turn:{revision}" if revision else ticket.ticket_id
+    key = prefix + ":" + hashlib.sha256(body.encode()).hexdigest()
+    await adeliver_email(
+        ticket,
+        ticket_repository,
+        sender,
+        key=key,
+        body=body,
+        in_reply_to=state.get("inbound_message_id"),
+    )
 
     reviewed = state.get("review_decision") in ("approve", "edit")
     outcome = "auto_sent"
@@ -246,11 +255,21 @@ async def adeliver_email(
     *,
     key: str,
     body: str,
+    in_reply_to: str | None = None,
+    clarification_fields: list[str] | None = None,
 ) -> None:
     validate_email_body(body)
 
-    if await ticket_repository.claim(key, ticket.ticket_id, body):
-        await run_sender(bind_delivery(sender, key), ticket.email, body)
+    claim = (
+        await ticket_repository.claim_clarification(
+            key, ticket.ticket_id, body, clarification_fields
+        )
+        if clarification_fields
+        else await ticket_repository.claim(key, ticket.ticket_id, body)
+    )
+
+    if claim:
+        await run_sender(bind_delivery(sender, key, in_reply_to), ticket.email, body)
         await ticket_repository.delivered(key)
 
 

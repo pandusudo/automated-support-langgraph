@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from datetime import timedelta
 from uuid import uuid4
 
 from sqlalchemy import func, select, update
@@ -9,7 +10,9 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from models.email_events import EmailEvent, EmailOutbox
-from models.outcomes import Delivery
+from models.investigations import InvestigationCase
+from models.outcomes import Delivery, TicketOutcome
+from models.tickets import Ticket
 from repositories.email_recovery import RecoveryRepository
 from schemas.webhooks import EmailWebhook
 from services.errors import ApplicationError, ErrorKind
@@ -220,15 +223,14 @@ class EmailEventRepository(RecoveryRepository):
         async with self.engine.connect() as conn:
             return await self.revision(conn, ticket_id)
 
-    async def complete_recorded_replies(self, ticket_id: str, revision: int) -> None:
+    async def supersede_older_events(self, ticket_id: str, revision: int) -> None:
         async with self.engine.begin() as conn:
             await conn.execute(
                 update(EmailEvent)
                 .where(
                     EmailEvent.ticket_id == ticket_id,
-                    EmailEvent.revision > 0,
-                    EmailEvent.revision <= revision,
-                    EmailEvent.status.in_(("queued", "processing")),
+                    EmailEvent.revision < revision,
+                    EmailEvent.status.in_(("queued", "processing", "pending_review")),
                 )
                 .values(
                     status="completed",
@@ -238,6 +240,130 @@ class EmailEventRepository(RecoveryRepository):
                     updated_at=func.now(),
                 )
             )
+
+    async def active_investigation(self, ticket_id: str) -> bool:
+        async with self.engine.connect() as conn:
+            return (
+                await conn.execute(
+                    select(InvestigationCase.ticket_id).where(
+                        InvestigationCase.ticket_id == ticket_id,
+                        InvestigationCase.status.in_(("open", "assigned")),
+                    )
+                )
+            ).first() is not None
+
+    async def conversation(
+        self, ticket_id: str, revision: int
+    ) -> tuple[list[str], list[list[str]]]:
+        async with self.engine.connect() as conn:
+            messages = (
+                await conn.execute(
+                    select(EmailEvent.subject, EmailEvent.body)
+                    .where(
+                        EmailEvent.ticket_id == ticket_id,
+                        EmailEvent.revision <= revision,
+                    )
+                    .order_by(
+                        (EmailEvent.revision == 0).desc(), EmailEvent.revision.desc()
+                    )
+                    .limit(6)
+                )
+            ).all()
+            rounds = (
+                (
+                    await conn.execute(
+                        select(Delivery.clarification_fields)
+                        .where(
+                            Delivery.ticket_id == ticket_id,
+                            Delivery.status == "sent",
+                            Delivery.clarification_fields.is_not(None),
+                        )
+                        .order_by(Delivery.conversation_revision)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+
+        chronological = [*messages[:1], *reversed(messages[1:])]
+
+        return [
+            f"{subject}\n\n{body}".strip()[:4000] for subject, body in chronological
+        ], list(rounds)
+
+    @staticmethod
+    def expired_clarification_query():
+        newer_reply = (
+            select(EmailEvent.id)
+            .where(
+                EmailEvent.ticket_id == Delivery.ticket_id,
+                EmailEvent.revision > Delivery.conversation_revision,
+            )
+            .exists()
+        )
+        return (
+            select(Delivery.ticket_id)
+            .join(Ticket, Ticket.ticket_id == Delivery.ticket_id)
+            .where(
+                Ticket.status == "waiting_customer",
+                Delivery.clarification_fields.is_not(None),
+                Delivery.status == "sent",
+                Delivery.sent_at <= func.now() - timedelta(days=7),
+                ~newer_reply,
+            )
+        )
+
+    async def expired_clarifications(self) -> list[str]:
+        async with self.engine.connect() as conn:
+            return list(
+                (
+                    await conn.execute(
+                        self.expired_clarification_query()
+                        .order_by(Delivery.sent_at)
+                        .limit(100)
+                    )
+                ).scalars()
+            )
+
+    async def expire_clarification(self, ticket_id: str) -> bool:
+        async with self.engine.begin() as conn:
+            due = (
+                await conn.execute(
+                    self.expired_clarification_query()
+                    .where(Delivery.ticket_id == ticket_id)
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+
+            if due is None:
+                return False
+
+            details = (
+                await conn.execute(
+                    select(TicketOutcome.details).where(
+                        TicketOutcome.ticket_id == ticket_id
+                    )
+                )
+            ).scalar_one()
+            await conn.execute(
+                update(Ticket)
+                .where(Ticket.ticket_id == ticket_id)
+                .values(status="closed")
+            )
+            await conn.execute(
+                update(TicketOutcome)
+                .where(TicketOutcome.ticket_id == ticket_id)
+                .values(
+                    details={
+                        **details,
+                        "status": "closed",
+                        "outcome": "closed_no_reply",
+                        "close_reason": "no_customer_reply",
+                    }
+                )
+            )
+
+        return True
 
     async def replies(self, ticket_id: str) -> list[dict]:
         async with self.engine.connect() as conn:
@@ -317,7 +443,11 @@ class EmailEventRepository(RecoveryRepository):
         async with self.engine.begin() as conn:
             await conn.execute(
                 update(EmailEvent)
-                .where(EmailEvent.ticket_id == ticket_id, EmailEvent.revision == 0)
+                .where(
+                    EmailEvent.ticket_id == ticket_id,
+                    EmailEvent.revision
+                    == (snapshot.values.get("conversation_revision") or 0),
+                )
                 .values(
                     status=checkpoint_status(snapshot),
                     run_token=None,
@@ -327,7 +457,7 @@ class EmailEventRepository(RecoveryRepository):
                 )
             )
 
-    async def mark_ticket_failure(self, ticket_id: str) -> None:
+    async def mark_ticket_failure(self, ticket_id: str, revision: int = 0) -> None:
         status = (
             "needs_reconciliation"
             if await self.uncertain_delivery(ticket_id)
@@ -337,7 +467,9 @@ class EmailEventRepository(RecoveryRepository):
         async with self.engine.begin() as conn:
             await conn.execute(
                 update(EmailEvent)
-                .where(EmailEvent.ticket_id == ticket_id, EmailEvent.revision == 0)
+                .where(
+                    EmailEvent.ticket_id == ticket_id, EmailEvent.revision == revision
+                )
                 .values(
                     status=status,
                     run_token=None,

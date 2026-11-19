@@ -2,6 +2,7 @@
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy import text, update
@@ -24,6 +25,7 @@ class TicketRepository:
 
     execution_token: str | None = None
     execution_event_id: str | None = None
+    execution_revision: int = 0
 
     def __init__(self, session: Session | None = None):
         self.session = session
@@ -63,6 +65,15 @@ class TicketRepository:
         with self._session() as session:
             InvestigationRepository(session).open(investigation)
 
+    def start_turn(self, ticket_id: str) -> None:
+        with self._session() as session:
+            session.exec(
+                update(Ticket)
+                .where(Ticket.ticket_id == ticket_id)
+                .values(status="processing")
+            )
+            session.commit()
+
     def handoff(self, ticket_id: str, reason: str) -> None:
         with self._session() as session:
             ticket = session.exec(
@@ -73,12 +84,21 @@ class TicketRepository:
             session.add(ticket)
             session.commit()
 
-    def claim(self, key: str, ticket_id: str, body: str) -> bool:
+    def claim(
+        self,
+        key: str,
+        ticket_id: str,
+        body: str,
+        clarification_fields: list[str] | None = None,
+    ) -> bool:
         with self._session() as session:
             if self.execution_token is not None:
                 newer_reply = session.exec(
                     select(EmailEvent.id)
-                    .where(EmailEvent.ticket_id == ticket_id, EmailEvent.revision > 0)
+                    .where(
+                        EmailEvent.ticket_id == ticket_id,
+                        EmailEvent.revision > self.execution_revision,
+                    )
                     .limit(1)
                 ).first()
 
@@ -100,6 +120,10 @@ class TicketRepository:
                     body=body,
                     status="claimed",
                     message_id=delivery_message_id(key),
+                    clarification_fields=clarification_fields,
+                    conversation_revision=self.execution_revision
+                    if clarification_fields
+                    else None,
                 )
             )
 
@@ -138,17 +162,20 @@ class TicketRepository:
                 return False
 
     def verify_execution(self, session: Session, ticket_id: str) -> None:
-        statement = select(EmailEvent.id).where(
+        statement = select(EmailEvent.revision).where(
             EmailEvent.ticket_id == ticket_id,
-            EmailEvent.revision == 0,
             EmailEvent.run_token == self.execution_token,
         )
 
         if self.execution_event_id is not None:
             statement = statement.where(EmailEvent.id == self.execution_event_id)
 
-        if session.exec(statement.with_for_update()).one_or_none() is None:
+        revision = session.exec(statement.with_for_update()).one_or_none()
+
+        if revision is None:
             raise RuntimeError("Refusing stale worker database write")
+
+        self.execution_revision = revision
 
     def delivered(self, key: str) -> None:
         with self._session() as session:
@@ -158,6 +185,7 @@ class TicketRepository:
                 raise RuntimeError("Missing delivery claim")
 
             record.status = "sent"
+            record.sent_at = datetime.now(timezone.utc)
             session.add(record)
             session.commit()
 

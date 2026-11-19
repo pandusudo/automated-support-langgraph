@@ -9,7 +9,7 @@ from openai import (
 )
 
 from graph.contracts.state import TicketState
-from graph.nodes import admin, investigation
+from graph.nodes import admin, clarification, investigation
 from graph.nodes.assessment import (
     assess_ticket,
     create_ticket,
@@ -102,7 +102,11 @@ def build_graph(
             raise ValueError("ticket_id must match thread_id")
 
         update = create_ticket({**state, "ticket_id": ticket_id})
-        await execution_repository(config).create(update["ticket"])
+        repository = execution_repository(config)
+        await repository.create(update["ticket"])
+
+        if (state.get("conversation_revision") or 0) > 0:
+            await repository.start_turn(ticket_id)
 
         return update
 
@@ -152,9 +156,58 @@ def build_graph(
             sender,
             key=f"{ticket.ticket_id}:investigation_ack",
             body=body,
+            in_reply_to=state.get("inbound_message_id"),
         )
 
         return {"investigation_acknowledgment_body": None}
+
+    def route_assessed(state: TicketState, config: RunnableConfig) -> str:
+        if async_mode and config["configurable"].get("email_run_token"):
+            if clarification.should_clarify(state):
+                return "prepare_clarification"
+
+            if (
+                (state.get("triage") or {}).get("action") == "clarification_candidate"
+                and (state.get("clarification_rounds") or 0) > 0
+                and state.get("scope_reason_code") == "insufficient_context"
+                and (state.get("urgency_score") or 0) < 80
+            ):
+                return "prepare_review"
+
+        return route_after_assess(state)
+
+    def route_confirmed_scope(state: TicketState, config: RunnableConfig) -> str:
+        if (
+            async_mode
+            and config["configurable"].get("email_run_token")
+            and state["in_scope"]
+            and clarification.should_clarify(state)
+        ):
+            return "prepare_clarification"
+
+        return scope.route_after_scope_review(state)
+
+    async def send_clarification(
+        state: TicketState, config: RunnableConfig
+    ) -> TicketState:
+        body = state.get("clarification_body")
+
+        if not body or not config["configurable"].get("email_run_token"):
+            raise RuntimeError("Clarification requires email execution")
+
+        ticket = state["ticket"]
+        revision = state.get("conversation_revision") or 0
+        await handling.adeliver_email(
+            ticket,
+            execution_repository(config),
+            sender,
+            key=f"{ticket.ticket_id}:clarification:{revision}",
+            body=body,
+            in_reply_to=state.get("inbound_message_id"),
+            clarification_fields=list(state["clarification_fields"]),
+        )
+
+        return {"status": "waiting_customer", "outcome": None}
 
     async def afinalize(state, config: RunnableConfig):
         return await handling.afinalize(state, execution_repository(config))
@@ -226,16 +279,26 @@ def build_graph(
     builder.add_node("prepare_scope_review", scope.prepare_scope_review)
     builder.add_node("scope_review_checkpoint", scope.scope_review_checkpoint)
     builder.add_node("apply_scope_review", scope.apply_scope_review)
+    clarification_routes = {}
+
+    if async_mode:
+        builder.add_node("prepare_clarification", clarification.prepare_clarification)
+        builder.add_node("send_clarification", send_clarification)
+        builder.add_edge("prepare_clarification", "send_clarification")
+        builder.add_edge("send_clarification", "finalize")
+        clarification_routes["prepare_clarification"] = "prepare_clarification"
+
     builder.add_edge("prepare_scope_review", "scope_review_checkpoint")
     builder.add_edge("scope_review_checkpoint", "apply_scope_review")
     builder.add_conditional_edges(
         "apply_scope_review",
-        scope.route_after_scope_review,
+        route_confirmed_scope,
         {
             "score_relevance": "score_relevance",
             "out_of_scope_response": "out_of_scope_response",
             "prepare_review": "prepare_review",
             "open_investigation": "open_investigation",
+            **clarification_routes,
         },
     )
 
@@ -244,13 +307,14 @@ def build_graph(
     builder.add_edge("create_ticket", "assess_ticket")
     builder.add_conditional_edges(
         "assess_ticket",
-        route_after_assess,
+        route_assessed,
         {
             "out_of_scope": "out_of_scope_response",
             "score_relevance": "score_relevance",
             "scope_review_checkpoint": "prepare_scope_review",
             "prepare_review": "prepare_review",
             "open_investigation": "open_investigation",
+            **clarification_routes,
         },
     )
 

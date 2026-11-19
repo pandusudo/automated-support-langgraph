@@ -13,6 +13,7 @@ from graph.nodes.handling import validate_email_body
 from repositories.async_graph import AsyncTicketRepository
 from repositories.email_events import EmailEventRepository
 from schemas.tickets import ResumeRequest
+from services.email_processing import checkpoint_revision
 from services.errors import ApplicationError, ErrorKind
 
 
@@ -33,16 +34,16 @@ async def pending(
     for task in snapshot.tasks:
         for item in task.interrupts:
             payload = item.value
+            draft_revision = checkpoint_revision(snapshot)
 
             if email_event_repository is not None:
                 revision = await email_event_repository.current_revision(ticket_id)
 
                 if revision > 0:
-                    payload = {
-                        **payload,
-                        "conversation_revision": revision,
-                        "stale": True,
-                    }
+                    payload = {**payload, "conversation_revision": revision}
+
+                if revision > draft_revision:
+                    payload["stale"] = True
 
             return {
                 "interrupt_id": item.id,
@@ -50,6 +51,7 @@ async def pending(
                 "payload": payload,
                 "thread_id": ticket_id,
                 "status": "pending_review",
+                "draft_revision": draft_revision,
             }
 
     raise ApplicationError(ErrorKind.CONFLICT, "Ticket has no pending interrupt")
@@ -67,7 +69,14 @@ async def response(
         **{
             key: value
             for key, value in result.items()
-            if not key.startswith("__") and key != "investigation_acknowledgment_body"
+            if not key.startswith("__")
+            and key
+            not in (
+                "investigation_acknowledgment_body",
+                "inbound_message_id",
+                "clarification_body",
+                "asked_clarification_fields",
+            )
         },
         "thread_id": ticket_id,
     }
@@ -181,7 +190,9 @@ async def resume(
         execution = None
 
         if email_event_repository is not None:
-            execution = await email_event_repository.begin_resume(ticket_id)
+            execution = await email_event_repository.begin_resume(
+                ticket_id, current["draft_revision"]
+            )
 
         try:
             command: Command[Any] = Command(
@@ -202,7 +213,9 @@ async def resume(
                 result = await graph.ainvoke(command, resume_config)
         except Exception:
             if email_event_repository is not None:
-                await email_event_repository.mark_ticket_failure(ticket_id)
+                await email_event_repository.mark_ticket_failure(
+                    ticket_id, current["draft_revision"]
+                )
 
             raise
 
