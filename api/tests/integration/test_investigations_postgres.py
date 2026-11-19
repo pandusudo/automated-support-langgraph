@@ -96,7 +96,7 @@ def test_webhook_acknowledgment(
     mailhog_url = os.getenv("TEST_MAILHOG_URL")
     mailhog_smtp_port = os.getenv("TEST_MAILHOG_SMTP_PORT")
     use_mailhog = bool(mailhog_url and mailhog_smtp_port and destination == "support")
-    sender = Mock(wraps=smtp_send) if use_mailhog else Mock()
+    sender = smtp_send if use_mailhog else Mock()
     monkeypatch.setattr(
         settings, "email_webhook_token", SecretStr("investigation-test")
     )
@@ -150,7 +150,8 @@ def test_webhook_acknowledgment(
 
         if destination == "support":
             assert delivery.status == "sent"
-            sender.assert_called_once_with("customer@example.com", body)
+            if not use_mailhog:
+                sender.assert_called_once_with("customer@example.com", body)
         else:
             assert delivery is None
             sender.assert_not_called()
@@ -167,7 +168,28 @@ def test_webhook_acknowledgment(
             if ticket_id in quopri.decodestring(message["Content"]["Body"]).decode()
         ]
         assert len(matching) == 1
-        assert matching[0]["Content"]["Headers"]["To"] == ["customer@example.com"]
+        headers = {
+            key.lower(): value
+            for key, value in matching[0]["Content"]["Headers"].items()
+        }
+        assert headers["to"] == ["customer@example.com"]
+        assert headers["message-id"] == [delivery.message_id]
+
+        async def reply_from_mailhog():
+            async with runtime(sender) as (events, graph):
+                reply = await events.accept(
+                    payload("customer-reply", "I retried with a PNG cover.").model_copy(
+                        update={
+                            "in_reply_to": headers["message-id"][0],
+                            "sender_verified": True,
+                        }
+                    )
+                )
+                assert reply["ticket_id"] == ticket_id
+                assert reply["revision"] == 1
+                assert await process_event(reply["id"], events, graph) == "completed"
+
+        asyncio.run(reply_from_mailhog())
 
 
 def test_direct_ticket_escalation_does_not_send(investigation_runtime):

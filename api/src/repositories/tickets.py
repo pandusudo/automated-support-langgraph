@@ -10,16 +10,20 @@ from sqlmodel import Session, select
 
 from config.db import engine
 from graph.contracts.state import Ticket as WorkflowTicket
+from models.email_events import EmailEvent
 from models.investigations import InvestigationCase
 from models.outcomes import Delivery, TicketOutcome
 from models.tickets import Ticket
 from repositories.investigations import InvestigationRepository
+from services.errors import ApplicationError, ErrorKind
+from utils.delivery import delivery_message_id
 
 
 class TicketRepository:
     """Reuse a caller's session, or open a short session for standalone operations."""
 
     execution_token: str | None = None
+    execution_event_id: str | None = None
 
     def __init__(self, session: Session | None = None):
         self.session = session
@@ -71,8 +75,32 @@ class TicketRepository:
 
     def claim(self, key: str, ticket_id: str, body: str) -> bool:
         with self._session() as session:
+            if self.execution_token is not None:
+                newer_reply = session.exec(
+                    select(EmailEvent.id)
+                    .where(EmailEvent.ticket_id == ticket_id, EmailEvent.revision > 0)
+                    .limit(1)
+                ).first()
+
+                if newer_reply is not None:
+                    existing = session.get(Delivery, key)
+
+                    if existing is not None and existing.status == "sent":
+                        return False
+
+                    raise ApplicationError(
+                        ErrorKind.CONFLICT,
+                        "A newer customer reply supersedes this response",
+                    )
+
             session.add(
-                Delivery(key=key, ticket_id=ticket_id, body=body, status="claimed")
+                Delivery(
+                    key=key,
+                    ticket_id=ticket_id,
+                    body=body,
+                    status="claimed",
+                    message_id=delivery_message_id(key),
+                )
             )
 
             try:
@@ -84,24 +112,13 @@ class TicketRepository:
                 record = session.get(Delivery, key)
 
                 if record is not None and record.status == "not_sent":
-                    execution_token = getattr(self, "execution_token", None)
-
-                    if execution_token is not None:
-                        from models.email_events import EmailEvent
-
-                        current = session.exec(
-                            select(EmailEvent)
-                            .where(EmailEvent.ticket_id == ticket_id)
-                            .with_for_update()
-                        ).one()
-
-                        if current.run_token != execution_token:
-                            raise RuntimeError("Refusing stale worker delivery reclaim")
+                    if self.execution_token is not None:
+                        self.verify_execution(session, ticket_id)
 
                     result = session.exec(
                         update(Delivery)
                         .where(Delivery.key == key, Delivery.status == "not_sent")
-                        .values(status="claimed")
+                        .values(status="claimed", message_id=delivery_message_id(key))
                         .returning(Delivery.key)
                     )
                     session.commit()
@@ -119,6 +136,19 @@ class TicketRepository:
                     ) from None
 
                 return False
+
+    def verify_execution(self, session: Session, ticket_id: str) -> None:
+        statement = select(EmailEvent.id).where(
+            EmailEvent.ticket_id == ticket_id,
+            EmailEvent.revision == 0,
+            EmailEvent.run_token == self.execution_token,
+        )
+
+        if self.execution_event_id is not None:
+            statement = statement.where(EmailEvent.id == self.execution_event_id)
+
+        if session.exec(statement.with_for_update()).one_or_none() is None:
+            raise RuntimeError("Refusing stale worker database write")
 
     def delivered(self, key: str) -> None:
         with self._session() as session:

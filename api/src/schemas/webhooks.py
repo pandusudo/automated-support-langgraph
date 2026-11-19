@@ -1,8 +1,13 @@
 """Generic inbound-email integration contract."""
 
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, StrictBool, field_validator
+
+MessageID = Annotated[
+    str,
+    Field(max_length=320, pattern=r"^<[^<>\s@\x00-\x1f\x7f]+@[^<>\s@\x00-\x1f\x7f]+>$"),
+]
 
 
 class EmailWebhook(BaseModel):
@@ -13,6 +18,9 @@ class EmailWebhook(BaseModel):
     sender: EmailStr
     subject: str = Field(max_length=1000)
     body: str = Field(min_length=1)
+    message_id: MessageID | None = None
+    in_reply_to: MessageID | None = None
+    sender_verified: StrictBool = False
 
     @field_validator("body")
     @classmethod

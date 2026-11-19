@@ -15,6 +15,14 @@ async def recover_event(event_id, repository, graph):
                 return "unchanged"
 
             event = await repository.get_internal(event_id)
+
+            if event.get("revision", 0) > 0:
+                await repository.complete_recorded_replies(
+                    event["ticket_id"], event["revision"]
+                )
+
+                return "completed"
+
             snapshot = await graph.aget_state(
                 {"configurable": {"thread_id": event["ticket_id"]}}
             )
@@ -58,6 +66,11 @@ async def manual_retry(
                 ErrorKind.CONFLICT,
                 "Only failed or reconciled events can be manually retried",
             )
+
+        if event.get("revision", 0) > 0:
+            await repository.requeue(event_id, action="manual_retry", note=note)
+
+            return "queued"
 
         if await repository.uncertain_delivery(event["ticket_id"]):
             raise ApplicationError(

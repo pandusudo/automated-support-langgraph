@@ -4,11 +4,12 @@ import hashlib
 import json
 from uuid import uuid4
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from models.email_events import EmailEvent, EmailOutbox
+from models.outcomes import Delivery
 from repositories.email_recovery import RecoveryRepository
 from schemas.webhooks import EmailWebhook
 from services.errors import ApplicationError, ErrorKind
@@ -87,22 +88,32 @@ class EmailEventRepository(RecoveryRepository):
 
     async def accept(self, payload: EmailWebhook) -> dict:
         canonical = json.dumps(
-            payload.model_dump(mode="json"),
+            payload.model_dump(mode="json", exclude_defaults=True),
             sort_keys=True,
             separators=(",", ":"),
             ensure_ascii=False,
         )
         digest = hashlib.sha256(canonical.encode()).hexdigest()
-        event = EmailEvent(
-            event_id=payload.event_id,
-            ticket_id=str(uuid4()),
-            payload_hash=digest,
-            sender=str(payload.sender),
-            subject=payload.subject,
-            body=payload.body,
-        )
 
         async with self.engine.begin() as conn:
+            existing = await self.find_event(conn, payload.event_id)
+
+            if existing is not None:
+                return self.check_duplicate(existing, digest)
+
+            ticket_id = await self.link_reply(conn, payload)
+            event = EmailEvent(
+                event_id=payload.event_id,
+                ticket_id=ticket_id or str(uuid4()),
+                revision=await self.revision(conn, ticket_id) + 1 if ticket_id else 0,
+                payload_hash=digest,
+                sender=str(payload.sender),
+                subject=payload.subject,
+                body=payload.body,
+                message_id=payload.message_id,
+                in_reply_to=payload.in_reply_to,
+                sender_verified=payload.sender_verified,
+            )
             inserted = (
                 await conn.execute(
                     insert(EmailEvent)
@@ -116,41 +127,140 @@ class EmailEventRepository(RecoveryRepository):
                 outbox = EmailOutbox(event_id=event.id)
                 await conn.execute(insert(EmailOutbox).values(**outbox.model_dump()))
 
-            row = (
-                (
-                    await conn.execute(
-                        select(EmailEvent.__table__).where(
-                            EmailEvent.source == "generic",
-                            EmailEvent.event_id == payload.event_id,
-                        )
-                    )
-                )
-                .mappings()
-                .one()
+            return self.check_duplicate(
+                await self.find_event(conn, payload.event_id), digest
             )
 
-            if row["payload_hash"] != digest:
-                raise ApplicationError(
-                    ErrorKind.CONFLICT,
-                    "Event ID already exists with a different payload",
+    @staticmethod
+    async def find_event(conn: AsyncConnection, event_id: str):
+        return (
+            (
+                await conn.execute(
+                    select(EmailEvent.__table__).where(
+                        EmailEvent.source == "generic", EmailEvent.event_id == event_id
+                    )
                 )
+            )
+            .mappings()
+            .one_or_none()
+        )
 
-            return dict(row)
+    @staticmethod
+    def check_duplicate(row, digest: str) -> dict:
+        if row is None:
+            raise RuntimeError("Accepted email event was not found")
+
+        if row["payload_hash"] != digest:
+            raise ApplicationError(
+                ErrorKind.CONFLICT, "Event ID already exists with a different payload"
+            )
+
+        return dict(row)
+
+    @staticmethod
+    async def link_reply(conn: AsyncConnection, payload: EmailWebhook) -> str | None:
+        if not payload.in_reply_to or not payload.sender_verified:
+            return None
+
+        ticket_id = (
+            await conn.execute(
+                select(Delivery.ticket_id)
+                .join(EmailEvent, EmailEvent.ticket_id == Delivery.ticket_id)
+                .where(
+                    Delivery.message_id == payload.in_reply_to,
+                    EmailEvent.revision == 0,
+                    EmailEvent.sender == str(payload.sender),
+                )
+            )
+        ).scalar_one_or_none()
+
+        if ticket_id is None:
+            return None
+
+        locked = (
+            await conn.execute(
+                select(
+                    func.pg_try_advisory_xact_lock(func.hashtextextended(ticket_id, 0))
+                )
+            )
+        ).scalar_one()
+
+        if not locked:
+            raise ApplicationError(
+                ErrorKind.UNAVAILABLE, "Ticket is busy; retry the email event"
+            )
+
+        status = (
+            await conn.execute(
+                select(Delivery.status).where(
+                    Delivery.message_id == payload.in_reply_to
+                )
+            )
+        ).scalar_one_or_none()
+
+        if status == "claimed":
+            raise ApplicationError(
+                ErrorKind.UNAVAILABLE,
+                "Parent delivery is unconfirmed; retry the email event",
+            )
+
+        return ticket_id if status == "sent" else None
+
+    @staticmethod
+    async def revision(conn: AsyncConnection, ticket_id: str) -> int:
+        return (
+            await conn.execute(
+                select(func.coalesce(func.max(EmailEvent.revision), 0)).where(
+                    EmailEvent.ticket_id == ticket_id
+                )
+            )
+        ).scalar_one()
+
+    async def current_revision(self, ticket_id: str) -> int:
+        async with self.engine.connect() as conn:
+            return await self.revision(conn, ticket_id)
+
+    async def complete_recorded_replies(self, ticket_id: str, revision: int) -> None:
+        async with self.engine.begin() as conn:
+            await conn.execute(
+                update(EmailEvent)
+                .where(
+                    EmailEvent.ticket_id == ticket_id,
+                    EmailEvent.revision > 0,
+                    EmailEvent.revision <= revision,
+                    EmailEvent.status.in_(("queued", "processing")),
+                )
+                .values(
+                    status="completed",
+                    run_token=None,
+                    heartbeat_at=None,
+                    next_attempt_at=None,
+                    updated_at=func.now(),
+                )
+            )
+
+    async def replies(self, ticket_id: str) -> list[dict]:
+        async with self.engine.connect() as conn:
+            rows = (
+                await conn.execute(
+                    select(
+                        EmailEvent.revision,
+                        EmailEvent.event_id,
+                        EmailEvent.sender,
+                        EmailEvent.subject,
+                        EmailEvent.body,
+                        EmailEvent.created_at,
+                    )
+                    .where(EmailEvent.ticket_id == ticket_id, EmailEvent.revision > 0)
+                    .order_by(EmailEvent.revision)
+                )
+            ).mappings()
+
+            return [dict(row) for row in rows]
 
     async def get(self, event_id: str) -> dict:
         async with self.engine.connect() as conn:
-            row = (
-                (
-                    await conn.execute(
-                        select(EmailEvent.__table__).where(
-                            EmailEvent.source == "generic",
-                            EmailEvent.event_id == event_id,
-                        )
-                    )
-                )
-                .mappings()
-                .one_or_none()
-            )
+            row = await self.find_event(conn, event_id)
 
             if row is None:
                 raise ApplicationError(ErrorKind.NOT_FOUND, "Email event not found")
@@ -175,8 +285,6 @@ class EmailEventRepository(RecoveryRepository):
             return dict(row)
 
     async def set_status(self, event_id: str, status: str) -> None:
-        from sqlalchemy import update
-
         async with self.engine.begin() as conn:
             await conn.execute(
                 update(EmailEvent)
@@ -191,8 +299,6 @@ class EmailEventRepository(RecoveryRepository):
             )
 
     async def uncertain_delivery(self, ticket_id: str) -> bool:
-        from models.outcomes import Delivery
-
         async with self.engine.connect() as conn:
             return (
                 await conn.execute(
@@ -206,14 +312,12 @@ class EmailEventRepository(RecoveryRepository):
             ).first() is not None
 
     async def sync_ticket(self, ticket_id: str, snapshot) -> None:
-        from sqlalchemy import update
-
         from services.email_processing import checkpoint_status
 
         async with self.engine.begin() as conn:
             await conn.execute(
                 update(EmailEvent)
-                .where(EmailEvent.ticket_id == ticket_id)
+                .where(EmailEvent.ticket_id == ticket_id, EmailEvent.revision == 0)
                 .values(
                     status=checkpoint_status(snapshot),
                     run_token=None,
@@ -224,8 +328,6 @@ class EmailEventRepository(RecoveryRepository):
             )
 
     async def mark_ticket_failure(self, ticket_id: str) -> None:
-        from sqlalchemy import update
-
         status = (
             "needs_reconciliation"
             if await self.uncertain_delivery(ticket_id)
@@ -235,7 +337,7 @@ class EmailEventRepository(RecoveryRepository):
         async with self.engine.begin() as conn:
             await conn.execute(
                 update(EmailEvent)
-                .where(EmailEvent.ticket_id == ticket_id)
+                .where(EmailEvent.ticket_id == ticket_id, EmailEvent.revision == 0)
                 .values(
                     status=status,
                     run_token=None,
@@ -246,8 +348,6 @@ class EmailEventRepository(RecoveryRepository):
             )
 
     async def delivery_statuses(self, ticket_id: str) -> list[dict]:
-        from models.outcomes import Delivery
-
         async with self.engine.connect() as conn:
             rows = (
                 await conn.execute(

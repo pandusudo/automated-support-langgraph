@@ -21,8 +21,10 @@ async def create_ticket(payload: TicketCreate, graph: GraphDep):
 
 
 @router.get("/{ticket_id}/pending", response_model=PendingResponse)
-async def get_pending(ticket_id: str, graph: GraphDep):
-    return await tickets.pending(graph, ticket_id)
+async def get_pending(
+    ticket_id: str, graph: GraphDep, email_event_repository: EmailEventRepositoryDep
+):
+    return await tickets.pending(graph, ticket_id, email_event_repository)
 
 
 @router.post(

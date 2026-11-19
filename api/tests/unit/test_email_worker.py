@@ -48,6 +48,7 @@ def repository(row):
     repo.finish_attempt = AsyncMock(side_effect=finish_attempt)
     repo.heartbeat = AsyncMock()
     repo.begin_resume = AsyncMock(return_value=None)
+    repo.current_revision = AsyncMock(return_value=0)
     repo.set_status = AsyncMock(side_effect=set_status)
 
     return repo
@@ -154,7 +155,13 @@ def test_worker_failure_is_visible_without_leaking_body(uncertain, expected, cap
         assert await process_event("event-1", repo, graph) == expected
         graph.ainvoke.assert_awaited_once_with(
             None,
-            {"configurable": {"thread_id": "ticket-1", "email_run_token": "test-run"}},
+            {
+                "configurable": {
+                    "thread_id": "ticket-1",
+                    "email_run_token": "test-run",
+                    "email_event_id": "event-1",
+                }
+            },
             durability="sync",
         )
         assert row["status"] == expected

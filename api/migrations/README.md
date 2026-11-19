@@ -19,7 +19,9 @@ upgrading. Existing processing events are counted as one prior attempt; existing
 bodies, statuses, identities, and delivery records are retained.
 
 Revision 0004_investigation_queue adds the investigation case table and queue
-index without backfilling tickets. The runtime requires this revision. Take and
-verify a backup, stop background processes
+index without backfilling tickets. Revision 0005_email_threading adds delivery
+Message-IDs and ordered inbound replies. Existing email events become revision
+zero and existing delivery rows retain no Message-ID. The runtime requires 0005.
+Take and verify a backup, stop background processes
 gracefully, run make migrate, then restart services and check readiness. See
 ../README.md for current worker and recovery operations.

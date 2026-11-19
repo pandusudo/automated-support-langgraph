@@ -58,6 +58,8 @@ async def execute(args):
                 )
             )
             print(json.dumps({"deliveries": deliveries}))
+        elif args.command == "replies":
+            print(json.dumps(await repository.replies(args.ticket_id), default=str))
         elif args.command == "retry":
             event = await repository.get(args.event_id)
             print(
@@ -126,6 +128,10 @@ def main():
     mode.add_argument("--loop", action="store_true")
     inspect = commands.add_parser("inspect")
     inspect.add_argument("event_id", help="Public webhook event ID")
+    replies = commands.add_parser(
+        "replies", help="Show linked customer replies for a ticket"
+    )
+    replies.add_argument("ticket_id")
     retry = commands.add_parser("retry")
     retry.add_argument("event_id")
     retry.add_argument(

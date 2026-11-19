@@ -2,7 +2,7 @@
 
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
-from sqlmodel import Session, select
+from sqlmodel import Session
 
 from config.settings import settings
 from models.investigations import InvestigationCase
@@ -26,18 +26,18 @@ class AsyncRepository:
 
 
 class AsyncTicketRepository(AsyncRepository):
-    def __init__(self, engine, execution_token=None):
+    def __init__(self, engine, execution_token=None, execution_event_id=None):
         super().__init__(engine, TicketRepository)
         self.execution_token = execution_token
+        self.execution_event_id = execution_event_id
 
-    def fenced(self, token):
-        return AsyncTicketRepository(self.engine, token)
+    def fenced(self, token, event_id=None):
+        return AsyncTicketRepository(self.engine, token, event_id)
 
     async def call(self, method, *args):
         if self.execution_token is None:
             return await super().call(method, *args)
 
-        from models.email_events import EmailEvent
         from models.outcomes import Delivery
 
         async with self.engine.connect() as connection:
@@ -58,17 +58,10 @@ class AsyncTicketRepository(AsyncRepository):
                     else:
                         ticket_id = args[0]
 
-                    current = session.exec(
-                        select(EmailEvent.run_token)
-                        .where(EmailEvent.ticket_id == ticket_id)
-                        .with_for_update()
-                    ).one()
-
-                    if current != self.execution_token:
-                        raise RuntimeError("Refusing stale worker database write")
-
                     repo = TicketRepository(session)
                     repo.execution_token = self.execution_token
+                    repo.execution_event_id = self.execution_event_id
+                    repo.verify_execution(session, ticket_id)
 
                     return getattr(repo, method)(*args)
 

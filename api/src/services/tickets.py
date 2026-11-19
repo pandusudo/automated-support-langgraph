@@ -11,6 +11,7 @@ from config.settings import settings
 from graph.contracts.runtime import TicketWorkflow
 from graph.nodes.handling import validate_email_body
 from repositories.async_graph import AsyncTicketRepository
+from repositories.email_events import EmailEventRepository
 from schemas.tickets import ResumeRequest
 from services.errors import ApplicationError, ErrorKind
 
@@ -19,7 +20,11 @@ def config(ticket_id: str) -> RunnableConfig:
     return {"configurable": {"thread_id": ticket_id}}
 
 
-async def pending(graph: TicketWorkflow, ticket_id: str) -> dict[str, Any]:
+async def pending(
+    graph: TicketWorkflow,
+    ticket_id: str,
+    email_event_repository: EmailEventRepository | None = None,
+) -> dict[str, Any]:
     snapshot = await graph.aget_state(config(ticket_id))
 
     if not snapshot.values:
@@ -27,10 +32,22 @@ async def pending(graph: TicketWorkflow, ticket_id: str) -> dict[str, Any]:
 
     for task in snapshot.tasks:
         for item in task.interrupts:
+            payload = item.value
+
+            if email_event_repository is not None:
+                revision = await email_event_repository.current_revision(ticket_id)
+
+                if revision > 0:
+                    payload = {
+                        **payload,
+                        "conversation_revision": revision,
+                        "stale": True,
+                    }
+
             return {
                 "interrupt_id": item.id,
-                "kind": item.value["kind"],
-                "payload": item.value,
+                "kind": payload["kind"],
+                "payload": payload,
                 "thread_id": ticket_id,
                 "status": "pending_review",
             }
@@ -79,13 +96,13 @@ async def resume(
     ticket_repository: AsyncTicketRepository,
     ticket_id: str,
     payload: ResumeRequest,
-    email_event_repository=None,
+    email_event_repository: EmailEventRepository | None = None,
 ) -> dict[str, Any]:
     decision: Any
     body: str | None
 
     async with async_ticket_lock(ticket_id):
-        current = await pending(graph, ticket_id)
+        current = await pending(graph, ticket_id, email_event_repository)
 
         if (
             current["kind"] != payload.kind
@@ -93,6 +110,20 @@ async def resume(
         ):
             raise ApplicationError(
                 ErrorKind.CONFLICT, "Resume kind does not match pending interrupt"
+            )
+
+        abandons_response = (
+            (payload.kind == "review" and payload.review.decision == "reject")
+            or (payload.kind == "admin_compose" and payload.compose.mode == "close")
+            or (
+                payload.kind == "scope_review"
+                and payload.review.decision == "out_of_scope"
+            )
+        )
+
+        if current["payload"].get("stale") and not abandons_response:
+            raise ApplicationError(
+                ErrorKind.CONFLICT, "A newer customer reply supersedes this response"
             )
 
         if payload.kind == "scope_review":
@@ -160,8 +191,9 @@ async def resume(
             if execution is not None:
                 from services.email_processing import invoke_with_heartbeat
 
-                resume_config.setdefault("configurable", {})["email_run_token"] = (
-                    execution["run_token"]
+                resume_config.setdefault("configurable", {}).update(
+                    email_run_token=execution["run_token"],
+                    email_event_id=execution["id"],
                 )
                 result = await invoke_with_heartbeat(
                     graph, command, resume_config, email_event_repository, execution

@@ -70,6 +70,13 @@ async def process_event(event_id, repository, graph):
         if event["status"] in ("completed", "needs_reconciliation", "failed"):
             return event["status"]
 
+        if event.get("revision", 0) > 0:
+            await repository.complete_recorded_replies(
+                event["ticket_id"], event["revision"]
+            )
+
+            return "completed"
+
         config = {"configurable": {"thread_id": event["ticket_id"]}}
         snapshot = await graph.aget_state(config)
 
@@ -105,6 +112,7 @@ async def process_event(event_id, repository, graph):
             return "needs_reconciliation"
 
         config["configurable"]["email_run_token"] = attempt["run_token"]
+        config["configurable"]["email_event_id"] = event_id
         started = time.monotonic()
         logger.info(
             "Email graph started event_id=%s ticket_id=%s attempt=%s",

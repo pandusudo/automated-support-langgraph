@@ -89,7 +89,9 @@ def build_graph(
         token = config.get("configurable", {}).get("email_run_token")
 
         if token and isinstance(ticket_repository, AsyncTicketRepository):
-            return ticket_repository.fenced(token)
+            return ticket_repository.fenced(
+                token, config["configurable"].get("email_event_id")
+            )
 
         return ticket_repository
 

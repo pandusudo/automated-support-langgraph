@@ -15,12 +15,19 @@ class EmailEvent(SQLModel, table=True):
     __tablename__ = "email_event"
     __table_args__ = (
         UniqueConstraint("source", "event_id", name="uq_email_event_source_event"),
+        UniqueConstraint(
+            "ticket_id", "revision", name="uq_email_event_ticket_revision"
+        ),
         Index("ix_email_event_recovery", "status", "heartbeat_at", "updated_at"),
     )
     id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True)
     source: str = "generic"
     event_id: str
-    ticket_id: str = Field(unique=True)
+    ticket_id: str
+    revision: int = 0
+    message_id: str | None = None
+    in_reply_to: str | None = None
+    sender_verified: bool = False
     payload_hash: str
     sender: str
     subject: str

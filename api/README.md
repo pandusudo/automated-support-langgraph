@@ -428,7 +428,28 @@ POST /webhooks/email accepts:
 ```
 
 The response is 202 with event_id, ticket_id, status, and a relative status_url.
-Each event reserves a ticket_id; the worker creates the ticket row and graph.
+A new conversation reserves a ticket_id; the worker creates its ticket and graph.
+An authenticated adapter may also send `message_id`, `in_reply_to`, and
+`sender_verified`. Supply the header values as single IDs in `<local@domain>`
+form. Set `sender_verified: true` only after the adapter verifies the sender's
+mailbox identity. The webhook token is the adapter trust boundary.
+
+A reply reuses the ticket ID when its `in_reply_to` matches a delivered
+outbound Message-ID and the verified sender matches the original sender.
+The same sender or subject by itself creates a new ticket. An unknown parent
+or unmatched sender also gets a separate ticket. A busy ticket or an
+unconfirmed parent delivery returns 503. Retry with the same event ID and
+payload. Outbound messages sent before this migration have no stored Message-ID.
+
+Linked replies are assigned a revision and stored with their outbox entry.
+The worker marks a recorded reply complete without rerunning the graph or
+mailing the customer. Operators can read replies in revision order with
+`PYTHONPATH=src uv run --locked python -m jobs.recovery replies TICKET_ID`.
+A newer reply marks an older pending response stale and attempts to send it
+return 409. The same ticket lock orders reply acceptance, approval, and SMTP
+claims. Automatic processing of the updated conversation belongs to the
+clarification workflow.
+
 Poll status_url with the same token. Status can already have advanced by the time
 an existing event is returned. Supported statuses are queued, processing,
 pending_review, completed, failed, and needs_reconciliation.
@@ -487,7 +508,7 @@ host-run MailHog. MailHog must be started separately. Use its UI at
 http://localhost:8025 to inspect test deliveries.
 
 Apply make migrate explicitly before starting an updated runtime. The required
-schema revision is 0004_investigation_queue; startup validates it and does not migrate.
+schema revision is 0005_email_threading; startup validates it and does not migrate.
 See [migration procedures](migrations/README.md) for existing installations.
 
 From api/:

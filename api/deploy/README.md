@@ -15,7 +15,7 @@ Keep released revisions immutable. Prefer additive changes, resumable backfills,
 and separate contract releases. Destructive downgrade is disabled.
 
 Future releases must explicitly define tested compatible schema revisions;
-the runtime currently requires revision 0004_investigation_queue. Test compatibility of
+the runtime currently requires revision 0005_email_threading. Test compatibility of
 checkpoint library upgrades as well as application schema changes.
 
 Production rollout still requires two API slots behind Nginx, graceful traffic

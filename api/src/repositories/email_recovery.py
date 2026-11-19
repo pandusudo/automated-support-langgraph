@@ -248,7 +248,9 @@ class RecoveryRepository:
                 (
                     await conn.execute(
                         update(EmailEvent)
-                        .where(EmailEvent.ticket_id == ticket_id)
+                        .where(
+                            EmailEvent.ticket_id == ticket_id, EmailEvent.revision == 0
+                        )
                         .values(
                             status="processing",
                             run_token=str(uuid4()),

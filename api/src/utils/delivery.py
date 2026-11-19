@@ -1,13 +1,21 @@
 """Delivery claims are durable; ambiguous SMTP results require reconciliation."""
 
+import hashlib
 import smtplib
 import ssl
 from email.message import EmailMessage
+from functools import partial
 
 from config.settings import settings
 
 
-def smtp_send(recipient: str, body: str) -> None:
+def delivery_message_id(key: str) -> str:
+    digest = hashlib.sha256(key.encode()).hexdigest()
+
+    return f"<{digest}@support-ticket.local>"
+
+
+def smtp_send(recipient: str, body: str, *, message_id: str | None = None) -> None:
     if not settings.smtp_host or not settings.smtp_from:
         raise RuntimeError("Configure SMTP_HOST and SMTP_FROM before sending")
 
@@ -15,6 +23,10 @@ def smtp_send(recipient: str, body: str) -> None:
     message["From"] = settings.smtp_from
     message["To"] = recipient
     message["Subject"] = "Your support request"
+
+    if message_id is not None:
+        message["Message-ID"] = message_id
+
     message.set_content(body)
 
     with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=30) as smtp:
@@ -30,6 +42,14 @@ def smtp_send(recipient: str, body: str) -> None:
 
         if refused:
             raise RuntimeError("SMTP recipient rejected")
+
+
+def bind_delivery(sender, key: str):
+    # Keep the two-argument injected sender interface used by callers and tests.
+    if sender is smtp_send:
+        return partial(sender, message_id=delivery_message_id(key))
+
+    return sender
 
 
 async def run_sender(sender, recipient: str, body: str) -> None:

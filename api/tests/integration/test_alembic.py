@@ -32,6 +32,11 @@ def test_baseline_replay_preserves_data():
                     "INSERT INTO document (title,content,ingestion_version) VALUES ('sentinel','preserve','structure-v1')"
                 )
             )
+            conn.execute(
+                text(
+                    "INSERT INTO delivery (key,ticket_id,status,body) VALUES ('legacy-delivery','legacy-ticket','sent','preserve-delivery')"
+                )
+            )
             conn.commit()
             command.upgrade(config, "0002_email_outbox")
             conn.execute(
@@ -48,10 +53,14 @@ def test_baseline_replay_preserves_data():
             command.upgrade(config, "head")
             row = conn.execute(
                 text(
-                    "SELECT body,status,attempts FROM email_event WHERE id='legacy-event'"
+                    "SELECT body,status,attempts,revision FROM email_event WHERE id='legacy-event'"
                 )
             ).one()
-            assert tuple(row) == ("preserve-email", "processing", 1)
+            assert tuple(row) == ("preserve-email", "processing", 1, 0)
+            delivery = conn.execute(
+                text("SELECT body,message_id FROM delivery WHERE key='legacy-delivery'")
+            ).one()
+            assert tuple(delivery) == ("preserve-delivery", None)
             assert (
                 conn.execute(
                     text("SELECT task_id FROM email_outbox WHERE id='legacy-outbox'")
@@ -63,7 +72,7 @@ def test_baseline_replay_preserves_data():
                 conn.execute(
                     text("SELECT version_num FROM alembic_version")
                 ).scalar_one()
-                == "0004_investigation_queue"
+                == "0005_email_threading"
             )
             assert (
                 conn.execute(text("SELECT content FROM document")).scalar_one()

@@ -6,7 +6,7 @@ from difflib import SequenceMatcher
 
 from config.settings import settings
 from graph.contracts.state import Ticket
-from utils.delivery import run_sender
+from utils.delivery import bind_delivery, run_sender
 
 
 def prepare_review(state):
@@ -101,7 +101,7 @@ def send_email(state, ticket_repository, sender):
     key = ticket.ticket_id + ":" + hashlib.sha256(body.encode()).hexdigest()
 
     if ticket_repository.claim(key, ticket.ticket_id, body):
-        sender(ticket.email, body)
+        bind_delivery(sender, key)(ticket.email, body)
         ticket_repository.delivered(key)
 
     reviewed = state.get("review_decision") in ("approve", "edit")
@@ -250,7 +250,7 @@ async def adeliver_email(
     validate_email_body(body)
 
     if await ticket_repository.claim(key, ticket.ticket_id, body):
-        await run_sender(sender, ticket.email, body)
+        await run_sender(bind_delivery(sender, key), ticket.email, body)
         await ticket_repository.delivered(key)
 
 
