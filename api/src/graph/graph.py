@@ -9,7 +9,7 @@ from openai import (
 )
 
 from graph.contracts.state import TicketState
-from graph.nodes import admin, clarification, investigation
+from graph.nodes import admin, auto_reply, clarification, investigation
 from graph.nodes.assessment import (
     assess_ticket,
     create_ticket,
@@ -112,6 +112,59 @@ def build_graph(
 
     async def asend(state, config: RunnableConfig):
         return await handling.asend_email(state, execution_repository(config), sender)
+
+    def route_retrieved(state: TicketState, config: RunnableConfig) -> str:
+        if (
+            async_mode
+            and config["configurable"].get("email_run_token")
+            and auto_reply.approved_answer(state) is not None
+        ):
+            return "prepare_approved_faq"
+
+        return route_after_relevance(state)
+
+    def prepare_approved_faq(state: TicketState) -> TicketState:
+        body = auto_reply.approved_answer(state)
+
+        return {"approved_faq_body": body, "draft_response": body}
+
+    async def send_approved_faq(
+        state: TicketState, config: RunnableConfig
+    ) -> TicketState:
+        body = state.get("approved_faq_body")
+
+        if not body or not config["configurable"].get("email_run_token"):
+            raise RuntimeError("Approved FAQ delivery requires email execution")
+
+        repository = execution_repository(config)
+        key = handling.response_delivery_key(state, body)
+
+        if auto_reply.approved_answer(state) != body:
+            if await repository.delivery_status(key) != "sent":
+                return {
+                    "auto_reply_withdrawn": True,
+                    "approved_faq_body": None,
+                    "draft_response": None,
+                }
+
+        await handling.adeliver_email(
+            state["ticket"],
+            repository,
+            sender,
+            key=key,
+            body=body,
+            in_reply_to=state.get("inbound_message_id"),
+        )
+
+        return {
+            "final_body": body,
+            "result": body,
+            "sent_by": "auto",
+            "outcome": "auto_sent",
+            "status": "auto_resolved",
+            "auto_reply_withdrawn": False,
+            "approved_faq_body": None,
+        }
 
     async def ahandoff(state, config: RunnableConfig):
         return await handling.amanual_handoff(state, execution_repository(config))
@@ -280,6 +333,7 @@ def build_graph(
     builder.add_node("scope_review_checkpoint", scope.scope_review_checkpoint)
     builder.add_node("apply_scope_review", scope.apply_scope_review)
     clarification_routes = {}
+    approved_faq_routes = {}
 
     if async_mode:
         builder.add_node("prepare_clarification", clarification.prepare_clarification)
@@ -287,6 +341,25 @@ def build_graph(
         builder.add_edge("prepare_clarification", "send_clarification")
         builder.add_edge("send_clarification", "finalize")
         clarification_routes["prepare_clarification"] = "prepare_clarification"
+        builder.add_node("prepare_approved_faq", prepare_approved_faq)
+        builder.add_node("send_approved_faq", send_approved_faq)
+        builder.add_conditional_edges(
+            "prepare_approved_faq",
+            lambda state: (
+                "send_approved_faq"
+                if state.get("approved_faq_body")
+                else "generate_email"
+            ),
+            ["send_approved_faq", "generate_email"],
+        )
+        builder.add_conditional_edges(
+            "send_approved_faq",
+            lambda state: (
+                "prepare_review" if state.get("auto_reply_withdrawn") else "finalize"
+            ),
+            ["prepare_review", "finalize"],
+        )
+        approved_faq_routes["prepare_approved_faq"] = "prepare_approved_faq"
 
     builder.add_edge("prepare_scope_review", "scope_review_checkpoint")
     builder.add_edge("scope_review_checkpoint", "apply_scope_review")
@@ -329,11 +402,12 @@ def build_graph(
 
     builder.add_conditional_edges(
         "score_relevance",
-        route_after_relevance,
+        route_retrieved,
         {
             "generate_email": "generate_email",
             "rewrite_query": "rewrite_query",
             "human_review_checkpoint": "prepare_review",
+            **approved_faq_routes,
         },
     )
     builder.add_conditional_edges(

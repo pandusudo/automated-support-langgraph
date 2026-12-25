@@ -90,6 +90,9 @@ class AsyncTicketRepository(AsyncRepository):
     async def delivered(self, key):
         return await self.call("delivered", key)
 
+    async def delivery_status(self, key: str) -> str | None:
+        return await super().call("delivery_status", key)
+
     async def finalize(self, ticket_id, details):
         return await self.call("finalize", ticket_id, details)
 

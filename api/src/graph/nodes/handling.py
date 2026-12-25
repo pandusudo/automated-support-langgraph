@@ -12,6 +12,9 @@ from utils.delivery import bind_delivery, run_sender
 def prepare_review(state):
     reasons = []
 
+    if state.get("auto_reply_withdrawn"):
+        reasons.append("The approved FAQ is no longer eligible for automatic delivery")
+
     if state.get("draft_issue"):
         reasons.append("Draft cannot be sent: " + state["draft_issue"])
 
@@ -213,14 +216,11 @@ async def asend_email(state, ticket_repository, sender):
         body = state.get("edited_body") or state.get("draft_response") or ""
 
     ticket = state["ticket"]
-    revision = state.get("conversation_revision") or 0
-    prefix = f"{ticket.ticket_id}:turn:{revision}" if revision else ticket.ticket_id
-    key = prefix + ":" + hashlib.sha256(body.encode()).hexdigest()
     await adeliver_email(
         ticket,
         ticket_repository,
         sender,
-        key=key,
+        key=response_delivery_key(state, body),
         body=body,
         in_reply_to=state.get("inbound_message_id"),
     )
@@ -246,6 +246,14 @@ async def asend_email(state, ticket_repository, sender):
         "outcome": outcome,
         "status": "resolved" if mode or reviewed else "auto_resolved",
     }
+
+
+def response_delivery_key(state, body: str) -> str:
+    ticket_id = state["ticket"].ticket_id
+    revision = state.get("conversation_revision") or 0
+    prefix = f"{ticket_id}:turn:{revision}" if revision else ticket_id
+
+    return prefix + ":" + hashlib.sha256(body.encode()).hexdigest()
 
 
 async def adeliver_email(

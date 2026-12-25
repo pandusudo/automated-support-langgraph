@@ -36,6 +36,7 @@ class RelevanceScore(BaseModel):
 def retrieval_context(rows: Sequence[Any]) -> TicketState:
     return {
         "knowledge": [row[0] for row in rows],
+        "cited_chunk_ids": [],
         "document_references": [
             {
                 "document_id": row[1],
@@ -119,6 +120,7 @@ def apply_relevance(context: TicketState, parsed: object = None) -> TicketState:
         "evidence_status": result.evidence_status,
         "relevance_score": result.score,
         "relevance_reasoning": result.reasoning,
+        "cited_chunk_ids": sorted(cited_ids),
     }
 
 

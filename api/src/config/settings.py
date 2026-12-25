@@ -1,6 +1,8 @@
 from pydantic import Field, SecretStr, ValidationError, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from config.auto_reply import ApprovedFAQ, normalize_faq_text
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -60,6 +62,22 @@ class Settings(BaseSettings):
     relevance_model: str = Field(default="gpt-4o-mini", min_length=1)
     rewrite_model: str = Field(default="gpt-4o-mini", min_length=1)
     draft_model: str = Field(default="gpt-4o-mini", min_length=1)
+    auto_reply_enabled: bool = False
+    auto_reply_faqs: list[ApprovedFAQ] = Field(default_factory=list)
+
+    @field_validator("auto_reply_faqs")
+    @classmethod
+    def validate_auto_reply_faqs(cls, value: list[ApprovedFAQ]) -> list[ApprovedFAQ]:
+        questions = [
+            normalize_faq_text(question)
+            for entry in value
+            for question in entry.questions
+        ]
+
+        if len(questions) != len(set(questions)):
+            raise ValueError("Approved FAQ questions must be unique")
+
+        return value
 
     @field_validator(
         "assessment_model", "relevance_model", "rewrite_model", "draft_model"

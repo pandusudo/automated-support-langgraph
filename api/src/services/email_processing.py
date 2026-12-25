@@ -11,6 +11,7 @@ from utils.error_logging import error_details
 
 logger = logging.getLogger(__name__)
 GRAPH_TIMEOUT_SECONDS = 500
+CONTEXT_MESSAGE_LIMIT = 4000
 
 
 def checkpoint_status(snapshot) -> str:
@@ -55,8 +56,14 @@ async def turn_input(repository, event):
         **dict.fromkeys(TicketState.__annotations__),
         **initial,
         "inbound_message_id": event.get("message_id"),
-        "content": "\n\n--- Customer message ---\n\n".join(messages),
+        "content": "\n\n--- Customer message ---\n\n".join(
+            message[:CONTEXT_MESSAGE_LIMIT] for message in messages
+        ),
         "conversation_revision": revision,
+        "conversation_truncated": (
+            len(messages) != revision + 1
+            or any(len(message) > CONTEXT_MESSAGE_LIMIT for message in messages)
+        ),
         "clarification_rounds": len(rounds),
         "asked_clarification_fields": list(
             dict.fromkeys(field for turn in rounds for field in turn)

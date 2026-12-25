@@ -189,6 +189,12 @@ class TicketRepository:
             session.add(record)
             session.commit()
 
+    def delivery_status(self, key: str) -> str | None:
+        with self._session() as session:
+            record = session.get(Delivery, key)
+
+            return record.status if record is not None else None
+
     def finalize(self, ticket_id: str, details: dict[str, Any]) -> None:
         with self._session() as session:
             session.merge(TicketOutcome(ticket_id=ticket_id, details=details))

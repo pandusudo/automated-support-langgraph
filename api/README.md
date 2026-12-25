@@ -216,7 +216,7 @@ and reason code. Uncertain tickets pause before retrieval at `kind=scope_review`
 ```
 
 Use `out_of_scope` to finish without sending. Confirming in-scope resumes retrieval.
-Drafts produced from a structured evidence assessment require separate review. The original
+Drafts outside the approved FAQ route require separate review. The original
 assessment and operator decision are recorded separately. Existing boolean-only
 checkpoints retain routing; missing scope routes to confirmation rather than
 rejection. No database migration is needed for these checkpoint/outcome JSON fields.
@@ -266,7 +266,7 @@ by status, including `--status closed`. Queue operations do not send mail.
 Relevance, query rewrite, and email generation prompts live in `graph/prompts.py`.
 Empty retrieval skips model scoring. New assessments report `evidence_status` and
 `relevance_reasoning` in the review payload. Sufficient evidence requires citations
-from the retrieved chunks and produces a draft for review. Empty or partial
+from the retrieved chunks and can produce a draft for review. Empty or partial
 evidence can trigger up to two query rewrites. Conflicting evidence or invalid
 assessments go straight to review without a draft. The relevance score remains
 available for context. Existing checkpoints without an evidence status retain
@@ -470,8 +470,8 @@ For eligible webhook tickets that need more customer information, the worker
 sends a short set of predefined questions in English without
 staff approval. For example, a vague campaign creation report can get questions
 about the failing step and error text. Mixed scope, urgent, sensitive, and
-security cases follow their staff routes. Routine solution drafts still
-require approval.
+security cases follow their staff routes. Solution drafts outside the approved
+FAQ route require approval.
 
 After confirmed delivery, the ticket becomes `waiting_customer`. A verified
 reply resumes triage in the same ticket and earlier questions are excluded
@@ -479,6 +479,50 @@ from later rounds. There are at most two rounds. The reconciler closes a
 ticket after seven days without a reply and sends no reminder. A verified
 late reply reopens triage. Use MailHog to check the question and forward a
 webhook reply with the outbound Message-ID as `in_reply_to`.
+
+### Approved FAQ auto-replies
+
+`AUTO_REPLY_ENABLED` defaults to `false`. With it enabled, the webhook worker can
+send an answer from `AUTO_REPLY_FAQS` without per-ticket staff approval. The
+ticket must be clearly in scope, routine, and below urgency 50. Its complete
+text must match an approved question after case and whitespace normalization.
+Include the subject in the approved text if the webhook supplies one. Later
+turns require an approved match for the complete conversation. A conversation
+that exceeds the triage context limit goes through the ordinary graph.
+
+The relevance assessment must report sufficient coverage at 100 and cite a
+retrieved chunk with the configured SHA-256 hash. The chunk must contain the
+approved answer, with only whitespace differences allowed. The worker sends
+that configured text. An unlisted question, changed source, or insufficient
+assessment follows the ordinary graph. Review source conditions before approving
+an answer. Turn the flag off and recreate the worker to return to review. The
+worker rechecks approval before claiming a queued send.
+
+To try it with MailHog:
+
+1. Upload a test PDF or DOCX containing the sentence
+   `Open the Campaigns page to view and manage your campaigns.` using
+   `POST /documents/upload`. Copy the resulting document ID.
+2. Hash the exact stored chunk containing that sentence. Replace `123` with the
+   document ID and use the hash printed for the relevant chunk.
+
+   ```bash
+   curl -fsS http://localhost:8000/documents/123/chunks |
+     python3 -c 'import hashlib, json, sys; print(*(hashlib.sha256(row["content"].encode()).hexdigest() for row in json.load(sys.stdin)), sep="\n")'
+   ```
+
+3. Add these values to `api/.env` and recreate the webhook worker. Replace
+   `CHUNK_HASH` with the hash from step 2.
+
+   ```dotenv
+   AUTO_REPLY_ENABLED=true
+   AUTO_REPLY_FAQS='[{"questions":["Where can I manage my campaigns?"],"answer":"Open the Campaigns page to view and manage your campaigns.","source_sha256":"CHUNK_HASH"}]'
+   ```
+
+4. Submit an authenticated email webhook with an empty subject and
+   `Where can I manage my campaigns?` as the body. Use the same event ID and
+   payload for a retry. When the assessment passes, expect `completed` and
+   exactly one email in MailHog without calling `/resume`.
 
 ### Dispatcher, broker, and worker
 
@@ -610,8 +654,8 @@ event ID to the internal ID and ticket_id.
 3. If a ticket pauses, use GET pending and POST resume with its current kind and
    interrupt_id. Other tickets continue while it waits for a reviewer.
 4. Inspect MailHog and make email-stats. Outcome depends on scope/risk decisions:
-   out-of-scope workflows complete without SMTP. New evidence assessments
-   pause for review before shipping a response. Webhook acceptance does not
+   out-of-scope workflows complete without SMTP. Enabled, eligible FAQs can send
+   their approved answers. Other drafts pause for review. Webhook acceptance does not
    promise a classification.
 5. Follow worker logs and restart the worker after code/configuration changes;
    Celery does not reload them automatically.

@@ -128,7 +128,11 @@ class EmailEventRepository(RecoveryRepository):
 
             if inserted is not None:
                 outbox = EmailOutbox(event_id=event.id)
-                await conn.execute(insert(EmailOutbox).values(**outbox.model_dump()))
+                await conn.execute(
+                    insert(EmailOutbox)
+                    .values(**outbox.model_dump(exclude={"available_at"}))
+                    .values(available_at=func.now())
+                )
 
             return self.check_duplicate(
                 await self.find_event(conn, payload.event_id), digest
@@ -288,7 +292,7 @@ class EmailEventRepository(RecoveryRepository):
         chronological = [*messages[:1], *reversed(messages[1:])]
 
         return [
-            f"{subject}\n\n{body}".strip()[:4000] for subject, body in chronological
+            f"{subject}\n\n{body}".strip() for subject, body in chronological
         ], list(rounds)
 
     @staticmethod

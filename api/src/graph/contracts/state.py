@@ -25,6 +25,7 @@ class TicketState(TypedDict, total=False):
     in_scope: bool | None
     relevance_score: int | None
     relevance_reasoning: str | None
+    cited_chunk_ids: list[int]
     evidence_status: EvidenceStatus
     knowledge: list[str]
     ticket: Ticket
@@ -34,6 +35,8 @@ class TicketState(TypedDict, total=False):
     max_retries: int
     result: str | None
     draft_response: str | None
+    approved_faq_body: str | None
+    auto_reply_withdrawn: bool
     status: str | None
     ticket_id: str
     review_decision: Literal["approve", "edit", "regenerate", "reject"] | None
@@ -81,6 +84,7 @@ class TicketState(TypedDict, total=False):
     triage: TriageDecision
     investigation_acknowledgment_body: str | None
     conversation_revision: int
+    conversation_truncated: bool
     inbound_message_id: str | None
     clarification_fields: list[ClarificationField]
     asked_clarification_fields: list[ClarificationField]
